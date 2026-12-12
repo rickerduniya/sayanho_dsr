@@ -1,0 +1,17 @@
+<svg width="100" height="180" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 180">
+  <rect x="14" y="10" width="52" height="156" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="34" y1="18" x2="34" y2="158" stroke="black" stroke-width="4"/>
+  <line x1="46" y1="18" x2="46" y2="158" stroke="black" stroke-width="4"/>
+  <line x1="50" y1="158" x2="50" y2="180" stroke="black" stroke-width="3"/>
+  <line x1="46" y1="30" x2="100" y2="30" stroke="black" stroke-width="2.5"/>
+  <line x1="46" y1="70" x2="100" y2="70" stroke="black" stroke-width="2.5"/>
+  <line x1="46" y1="110" x2="100" y2="110" stroke="black" stroke-width="2.5"/>
+  <line x1="46" y1="150" x2="100" y2="150" stroke="black" stroke-width="2.5"/>
+  <rect x="72" y="24" width="12" height="12" fill="none" stroke="black" stroke-width="2"/>
+  <rect x="72" y="64" width="12" height="12" fill="none" stroke="black" stroke-width="2"/>
+  <rect x="72" y="104" width="12" height="12" fill="none" stroke="black" stroke-width="2"/>
+  <rect x="72" y="144" width="12" height="12" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="0" y1="90" x2="14" y2="90" stroke="#16a34a" stroke-width="2.5"/>
+  <line x1="66" y1="90" x2="100" y2="90" stroke="#16a34a" stroke-width="2.5"/>
+  <text x="24" y="140" font-family="Arial" font-size="11" font-weight="bold" fill="black" transform="rotate(270, 24, 140)">RISING MAIN</text>
+</svg>

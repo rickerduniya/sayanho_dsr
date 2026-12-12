@@ -64,7 +64,7 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
         return Object.fromEntries(UNIFIED_ITEM_CATEGORIES.map(c => [c.label, true]));
     });
 
-    const { colors } = useTheme();
+    const { colors, theme } = useTheme();
 
     useEffect(() => {
         const fetchItems = async () => {
@@ -109,26 +109,42 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
         }
     };
 
-    const calculateNextPlacement = (existingItems: CanvasItem[] = []): { x: number; y: number } => {
-        const base = { x: 280, y: 240 };
-        if (!existingItems || existingItems.length === 0) return base;
+    const calculateNextPlacement = (
+        existingItems: CanvasItem[] = [],
+        candidateSize: { width: number; height: number } = { width: 120, height: 120 }
+    ): { x: number; y: number } => {
+        const startX = 240;
+        const startY = 120;
+        const pad = 44;
+        const maxRowWidth = 1350;
+        if (!existingItems || existingItems.length === 0) return { x: startX, y: startY };
 
-        const count = existingItems.length;
-        const col = count % 4;
-        const row = Math.floor(count / 4) % 4;
+        const collides = (x: number, y: number) =>
+            existingItems.some(other => {
+                const ow = other.size?.width || 80;
+                const oh = other.size?.height || 80;
+                return (
+                    x < other.position.x + ow + pad &&
+                    x + candidateSize.width + pad > other.position.x &&
+                    y < other.position.y + oh + pad &&
+                    y + candidateSize.height + pad > other.position.y
+                );
+            });
 
-        let targetX = base.x + col * 140 + (row % 2 === 1 ? 30 : 0);
-        let targetY = base.y + row * 120;
+        let x = startX;
+        let y = startY;
+        const stepX = Math.max(120, Math.min(260, candidateSize.width + pad));
+        const stepY = Math.max(160, candidateSize.height + pad);
 
-        const isOccupied = existingItems.some(i =>
-            Math.abs(i.position.x - targetX) < 40 && Math.abs(i.position.y - targetY) < 40
-        );
-        if (isOccupied) {
-            targetX += 50;
-            targetY += 50;
+        for (let iter = 0; iter < 80; iter++) {
+            if (!collides(x, y)) return { x, y };
+            x += stepX;
+            if (x > maxRowWidth) {
+                x = startX;
+                y += stepY;
+            }
         }
-
-        return { x: targetX, y: targetY };
+        return { x: startX, y };
     };
 
     const handleAddClick = async () => {
@@ -137,12 +153,10 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
         const itemData = items.find(i => i.name === selectedItem);
         if (!itemData) return;
 
-        // Create new item with cascaded placement to prevent overlap
-        const spawnPos = calculateNextPlacement(currentSheet.canvasItems);
         const newItem: CanvasItem = {
             uniqueID: crypto.randomUUID(),
             name: itemData.name,
-            position: spawnPos,
+            position: { x: 240, y: 120 },
             size: itemData.size,
             connectionPoints: itemData.connectionPoints,
             properties: [],
@@ -166,39 +180,38 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
                 newItem.properties = [{ ...LOAD_ITEM_DEFAULTS[newItem.name] }];
             }
 
-            // Apply defaults from ITEM_DEFAULTS
+            // Apply defaults from ITEM_DEFAULTS without overwriting fetched DB fields
             const defaults = LOAD_ITEM_DEFAULTS[newItem.name];
             if (defaults) {
                 newItem.properties[0] = { ...defaults, ...newItem.properties[0] };
             }
 
-            // Geometry Calculation based on properties
-            // Some items have dynamic size based on Way/Pole/Rating
-            // We need to ensure properties are set before geometry calc
+            // Align Source initialization with drag-and-drop in Canvas.tsx
+            if (newItem.name === "Source") {
+                newItem.properties = [{
+                    "Type": "3-phase",
+                    "Voltage": "415 V",
+                    "Frequency": "50 Hz"
+                }];
+            }
 
             // Initialize Geometry for known types
             const definition = getItemDefinition(newItem.name);
-            let staticDef = null;
-            if (!definition) {
-                // Try to find static definition if possible
-            } else {
-                staticDef = definition;
+            if (definition && !["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
+                newItem.size = definition.size;
+                newItem.connectionPoints = definition.connectionPoints;
             }
 
-            if (staticDef && !["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
-                newItem.size = staticDef.size;
-                newItem.connectionPoints = staticDef.connectionPoints;
-            }
-
-            // Initialize Distribution Boards (Way-based)
-            if (["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
+            // Initialize Distribution Boards and CPWD components
+            if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System"].includes(newItem.name)) {
                 if (!newItem.properties[0]) newItem.properties[0] = {};
-                let wayVal = newItem.properties[0]["Way"];
-                if (!wayVal || wayVal.includes(',')) {
-                    if (newItem.name === "SPN DB") wayVal = "2+4";
-                    else wayVal = "4";
+                if (["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
+                    let wayVal = newItem.properties[0]["Way"];
+                    if (!wayVal || wayVal.includes(',')) {
+                        wayVal = newItem.name === "SPN DB" ? "6 way (2+4)" : "4 way (4+12)";
+                    }
+                    newItem.properties[0]["Way"] = wayVal;
                 }
-                newItem.properties[0]["Way"] = wayVal;
 
                 // Backend initialization populates outgoing/incomer/accessories
                 try {
@@ -266,6 +279,9 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
         } catch (error) {
             console.error('[Sidebar] Error initializing item props:', error);
         }
+
+        // Compute non-overlapping placement after exact size is known
+        newItem.position = calculateNextPlacement(currentSheet.canvasItems, newItem.size);
 
         // Fetch SVG Content (with caching using item name as key)
         if (itemData.iconPath) {
@@ -538,23 +554,39 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
 
                                         {expandedGroups[category] && (
                                             <div className="pl-1 space-y-0.5 animate-fade-in">
-                                                {categoryItems.map((item) => (
-                                                    <div
-                                                        key={item.name}
-                                                        className={`
-                                                            px-2 py-1.5 text-sm cursor-grab active:cursor-grabbing select-none rounded-md transition-all
-                                                            ${selectedItem === item.name ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/50' : 'hover:bg-black/5 dark:hover:bg-white/5'}
-                                                        `}
-                                                        style={{ color: selectedItem === item.name ? undefined : colors.text }}
-                                                        onClick={() => setSelectedItem(item.name)}
-                                                        draggable
-                                                        onDragStart={(e) => handleDragStart(e, item.name)}
-                                                    >
-                                                        <div className="flex items-center gap-1.5">
-                                                            <span className="truncate">{item.name}</span>
+                                                {categoryItems.map((item) => {
+                                                    const iconLeaf = item.iconPath?.split('/').pop();
+                                                    const iconSrc = iconLeaf ? encodeURI(api.getIconUrl(iconLeaf)) : null;
+                                                    return (
+                                                        <div
+                                                            key={item.name}
+                                                            title={item.name}
+                                                            className={`
+                                                                px-2 py-1 text-xs cursor-grab active:cursor-grabbing select-none rounded-md transition-all
+                                                                ${selectedItem === item.name ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300 ring-1 ring-blue-500/50' : 'hover:bg-black/5 dark:hover:bg-white/5'}
+                                                            `}
+                                                            style={{ color: selectedItem === item.name ? undefined : colors.text }}
+                                                            onClick={() => setSelectedItem(item.name)}
+                                                            draggable
+                                                            onDragStart={(e) => handleDragStart(e, item.name)}
+                                                        >
+                                                            <div className="flex items-center gap-2 min-w-0">
+                                                                {iconSrc && (
+                                                                    <img
+                                                                        src={iconSrc}
+                                                                        alt=""
+                                                                        aria-hidden
+                                                                        className="h-4 w-4 shrink-0 object-contain opacity-85"
+                                                                        style={{ filter: theme === 'dark' ? 'invert(1) brightness(1.6)' : undefined }}
+                                                                        onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }}
+                                                                        draggable={false}
+                                                                    />
+                                                                )}
+                                                                <span className="truncate">{item.name}</span>
+                                                            </div>
                                                         </div>
-                                                    </div>
-                                                ))}
+                                                    );
+                                                })}
                                             </div>
                                         )}
                                     </div>

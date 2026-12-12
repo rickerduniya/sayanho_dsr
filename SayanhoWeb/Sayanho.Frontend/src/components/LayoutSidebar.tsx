@@ -82,12 +82,14 @@ export const LayoutSidebar: React.FC<{ onComponentSelected?: () => void }> = ({ 
         drawingState.selectedComponentType === type;
 
     const CATEGORY_STYLES: Record<string, string> = {
+        ht_substation:  'bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-200',
         distribution:   'bg-purple-100 text-purple-900 dark:bg-purple-900/40 dark:text-purple-200',
         switchgear:     'bg-orange-100 text-orange-900 dark:bg-orange-900/40 dark:text-orange-200',
-        appliances:     'bg-pink-100 text-pink-900 dark:bg-pink-900/40 dark:text-pink-200',
+        switchboards:   'bg-slate-200 text-slate-900 dark:bg-slate-700/60 dark:text-slate-200',
         lighting:       'bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200',
         fans:           'bg-cyan-100 text-cyan-900 dark:bg-cyan-900/40 dark:text-cyan-200',
-        switchboards:   'bg-slate-200 text-slate-900 dark:bg-slate-700/60 dark:text-slate-200',
+        appliances:     'bg-pink-100 text-pink-900 dark:bg-pink-900/40 dark:text-pink-200',
+        fire_alarm:     'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200',
         infrastructure: 'bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200',
         others:         'bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-200',
     };
@@ -267,15 +269,15 @@ export const LayoutSidebar: React.FC<{ onComponentSelected?: () => void }> = ({ 
                 <button
                     onClick={() => setActiveTab('unplaced')}
                     className={`
-                        flex-1 py-1 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1
+                        flex-1 min-w-0 py-1 px-1.5 text-xs font-medium rounded-md transition-all flex items-center justify-center gap-1 overflow-hidden
                         ${activeTab === 'unplaced'
                             ? 'bg-white dark:bg-gray-700 shadow text-blue-600 dark:text-blue-400'
                             : 'text-gray-500 hover:text-gray-700 dark:text-gray-400'}
                     `}
                 >
-                    Unplaced
+                    <span className="truncate">Unplaced</span>
                     {visibleStagingComponents.length > 0 && (
-                        <span className="bg-blue-500 text-white px-1.5 rounded-full text-[9px] min-w-[14px] h-3.5 flex items-center justify-center">
+                        <span className="bg-blue-500 text-white px-1 rounded-full text-[9px] min-w-[14px] h-3.5 flex items-center justify-center shrink-0">
                             {visibleStagingComponents.length}
                         </span>
                     )}
@@ -353,23 +355,26 @@ export const LayoutSidebar: React.FC<{ onComponentSelected?: () => void }> = ({ 
                                     {/* Category Header */}
                                     <button
                                         onClick={() => toggleCategory(key)}
-                                        className={`w-full flex items-center justify-between px-2 py-1.5 rounded-md text-xs font-medium transition-colors ${categoryStyle}`}
+                                        className={`w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-md text-xs font-medium transition-colors overflow-hidden ${categoryStyle}`}
                                     >
-                                        <div className="flex items-center gap-2">
-                                            <span>{icon}</span>
-                                            <span>{name}</span>
-                                            <span className="opacity-60">({components.length})</span>
+                                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                            <span className="shrink-0">{icon}</span>
+                                            <span className="truncate">{name}</span>
+                                            <span className="opacity-60 shrink-0">({components.length})</span>
                                         </div>
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex items-center gap-1 shrink-0">
                                             {categoryCount > 0 && (
-                                                <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/10 dark:bg-white/10">
-                                                    {categoryCount} placed
+                                                <span
+                                                    className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-black/10 dark:bg-white/15 shrink-0"
+                                                    title={`${categoryCount} placed`}
+                                                >
+                                                    {categoryCount}
                                                 </span>
                                             )}
                                             {isExpanded ? (
-                                                <ChevronDown size={14} />
+                                                <ChevronDown size={14} className="shrink-0" />
                                             ) : (
-                                                <ChevronRight size={14} />
+                                                <ChevronRight size={14} className="shrink-0" />
                                             )}
                                         </div>
                                     </button>

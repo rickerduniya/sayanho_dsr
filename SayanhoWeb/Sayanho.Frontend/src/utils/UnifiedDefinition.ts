@@ -1,4 +1,3 @@
-
 // Central definition for item categories and their contents
 // Used by both SLD Sidebar and Layout Sidebar for consistency
 
@@ -13,99 +12,87 @@ export interface CategoryDefinition {
 
 export const UNIFIED_ITEM_CATEGORIES: CategoryDefinition[] = [
     {
-        id: 'distribution',
-        label: 'Distribution Boards',
-        icon: '📦',
+        id: 'ht_substation',
+        label: 'HT & Substation',
+        icon: '🏭',
         order: 1,
-        sldItems: ["VTPN", "HTPN", "SPN DB", "LT Cubical Panel", "Busbar Chamber"],
+        sldItems: ["VCB Panel", "Transformer", "DG Set"],
+        styleClass: "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-200"
+    },
+    {
+        id: 'distribution',
+        label: 'Distribution & Risers',
+        icon: '📦',
+        order: 2,
+        sldItems: ["LT Cubical Panel", "APFC Panel", "UPS", "Rising Mains", "Busbar Chamber", "VTPN", "HTPN", "SPN DB"],
         styleClass: "bg-blue-100 text-blue-900 dark:bg-blue-900/40 dark:text-blue-200"
     },
     {
         id: 'switchgear',
-        label: 'Switchgear',
+        label: 'Switchgear & Protection',
         icon: '⏻',
-        order: 2,
-        sldItems: ["Main Switch", "Change Over Switch"],
+        order: 3,
+        sldItems: ["Main Switch", "Change Over Switch", "MCCB", "RCCB"],
         styleClass: "bg-orange-100 text-orange-900 dark:bg-orange-900/40 dark:text-orange-200"
     },
     {
-        id: 'appliances',
-        label: 'Appliances',
-        icon: '🔧',
-        order: 3,
-        // Moved AC Point here to match SLD
-        sldItems: ["AC Point", "Geyser Point", "Computer Point"],
-        styleClass: "bg-purple-100 text-purple-900 dark:bg-purple-900/40 dark:text-purple-200"
+        id: 'switch_boards',
+        label: 'Switch Boards & Sockets',
+        icon: '⬚',
+        order: 4,
+        sldItems: [
+            "Point Switch Board",
+            "Power & Industrial Socket",
+            "Avg. 5A Switch Board"
+        ],
+        styleClass: "bg-slate-200 text-slate-900 dark:bg-slate-800/60 dark:text-slate-300"
     },
     {
         id: 'lighting',
-        label: 'Lighting',
+        label: 'LED Luminaires & Controls',
         icon: '💡',
-        order: 4,
-        sldItems: ["Light Point", "Tube Light", "Bulb"],
+        order: 5,
+        sldItems: ["LED Light", "Lighting Controls", "Pole Erection", "Bulb", "Tube Light"],
         styleClass: "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
     },
     {
         id: 'fans',
         label: 'Fans',
         icon: '❄️',
-        order: 5,
-        sldItems: ["Ceiling Fan", "Exhaust Fan", "Ceiling Rose"],
+        order: 6,
+        sldItems: ["BLDC Fan", "Ceiling Fan", "Exhaust Fan", "Wall Fan", "Pedestal Fan"],
         styleClass: "bg-teal-100 text-teal-900 dark:bg-teal-900/40 dark:text-teal-200"
     },
     {
-        id: 'switch_boards',
-        label: 'Switch Boards',
-        icon: '⬚',
-        order: 6,
-        sldItems: [
-            "Point Switch Board",
-            "Avg. 5A Switch Board",
-            "2 Switch Board", "3 Switch Board", "4 Switch Board",
-            "6 Switch Board", "8 Switch Board", "12 Switch Board", "18 Switch Board"
-        ],
-        styleClass: "bg-slate-200 text-slate-900 dark:bg-slate-800/60 dark:text-slate-300"
+        id: 'appliances',
+        label: 'HVAC & Appliances',
+        icon: '🔧',
+        order: 7,
+        sldItems: ["Air Conditioning", "Lifts", "AC Point", "Split AC", "Geyser Point"],
+        styleClass: "bg-purple-100 text-purple-900 dark:bg-purple-900/40 dark:text-purple-200"
     },
     {
-        id: 'sockets',
-        label: 'Sockets',
-        icon: '🔌',
-        order: 7,
-        sldItems: ["5A Socket", "15A Socket", "5A Socket Board", "15A Socket Board"],
-        styleClass: "bg-green-100 text-green-900 dark:bg-green-900/40 dark:text-green-200"
+        id: 'fire_alarm',
+        label: 'Earthing & Fire Alarm',
+        icon: '🚨',
+        order: 8,
+        sldItems: ["Earthing", "Earth Busbar", "Lightning Conductor", "Fire Alarm System"],
+        styleClass: "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-200"
     },
     {
         id: 'infrastructure',
         label: 'Infrastructure',
         icon: '⚡',
-        order: 8,
-        sldItems: ["Source", "Portal", "Generator"],
-        styleClass: "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200"
-    },
-    {
-        id: 'meters',
-        label: 'Meters',
-        icon: 'Ⓜ',
         order: 9,
-        sldItems: ["1 Phase Meter", "3 Phase Meter"],
-        styleClass: "bg-indigo-100 text-indigo-900 dark:bg-indigo-900/40 dark:text-indigo-200"
+        sldItems: ["Source", "Portal", "Cable Tray"],
+        styleClass: "bg-rose-100 text-rose-900 dark:bg-rose-900/40 dark:text-rose-200"
     },
     {
         id: 'others',
         label: 'Others',
         icon: '🔔',
         order: 10,
-        // Normalized "Bell" and "Call Bell Point" to "Call Bell"
-        sldItems: ["Call Bell", "Bell Push"],
+        sldItems: ["Call Bell"],
         styleClass: "bg-pink-100 text-pink-900 dark:bg-pink-900/40 dark:text-pink-200"
-    },
-    // Layout only categories (mapped for consistency, though SLD might not populate them yet)
-    {
-        id: 'safety',
-        label: 'Safety',
-        icon: '🚨',
-        order: 11,
-        sldItems: [], // No SLD equivalents yet
-        styleClass: "bg-red-100 text-red-900 dark:bg-red-900/40 dark:text-red-200"
     }
 ];

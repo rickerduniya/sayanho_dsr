@@ -103,6 +103,12 @@ function mapNameToRoomType(name: string): RoomType {
     if (n.includes('passage') || n.includes('corridor') || n.includes('lobby') || n.includes('gallery')) return 'corridor';
     if (n.includes('stair') || n.includes('lift')) return 'staircase';
     if (n.includes('store') || n.includes('storage') || n.includes('godown') || n.includes('attic') || n.includes('loft')) return 'storage';
+    if (n.includes('substation') || n.includes('transformer') || n.includes('htroom') || n.includes('vcb')) return 'substation_room';
+    if (n.includes('shaft') || n.includes('riser')) return 'electrical_shaft';
+    if (n.includes('conference') || n.includes('boardroom') || n.includes('meeting') || n.includes('seminar')) return 'conference_hall';
+    if (n.includes('classroom') || n.includes('lecture') || n.includes('lab') || n.includes('laboratory')) return 'classroom_lab';
+    if (n.includes('server') || n.includes('itroom') || n.includes('datacenter') || n.includes('network')) return 'server_it_room';
+    if (n.includes('campus') || n.includes('outdoor') || n.includes('lawn') || n.includes('road')) return 'outdoor_campus';
     if (n.includes('utility') || n.includes('meter') || n.includes('pump')) return 'utility';
 
     return 'other';

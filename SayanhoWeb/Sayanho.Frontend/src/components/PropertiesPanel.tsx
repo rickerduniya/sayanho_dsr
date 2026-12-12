@@ -34,13 +34,57 @@ const OPTIONS = {
 
 };
 
+// Pricing, schedule reference, and internal sync metadata columns are displayed
+// read-only rather than treated as cascading editable dropdown attributes.
+const NON_SELECTABLE_PROPERTY_KEYS = new Set([
+    "Item",
+    "Rate",
+    "Rate_Excl_Tax",
+    "Rate_Incl_Tax",
+    "Tax Basis",
+    "Unit",
+    "Description",
+    "GS",
+    "Source",
+    "_layoutComponentId"
+]);
+
+const CATALOG_METADATA_KEYS = [
+    "Rate",
+    "Rate_Excl_Tax",
+    "Rate_Incl_Tax",
+    "Tax Basis",
+    "Unit",
+    "Description",
+    "GS",
+    "Source"
+] as const;
+
+const getSelectablePropertyKeys = (sampleRow?: Record<string, string>): string[] => {
+    if (!sampleRow) return [];
+    return Object.keys(sampleRow).filter(k => !NON_SELECTABLE_PROPERTY_KEYS.has(k));
+};
+
 // Reusable Dropdown Component with Auto-Select Logic
 const DropdownField = ({ label, value, options, onChange, editMode, colors, placeholder = "Select..." }: any) => {
+    const cleanOptions = useMemo<string[]>(
+        () =>
+            Array.from(
+                new Set<string>(
+                    ((options || []) as unknown[]).filter(
+                        (opt: unknown): opt is string =>
+                            typeof opt === "string" && opt.trim() !== "" && opt !== placeholder
+                    )
+                )
+            ),
+        [options, placeholder]
+    );
+
     useEffect(() => {
-        if (editMode && options.length === 1 && value !== options[0]) {
-            onChange(options[0]);
+        if (editMode && cleanOptions.length === 1 && value !== cleanOptions[0]) {
+            onChange(cleanOptions[0]);
         }
-    }, [editMode, options, value, onChange]);
+    }, [editMode, cleanOptions, value, onChange]);
 
     return (
         <div className="mb-2">
@@ -54,8 +98,8 @@ const DropdownField = ({ label, value, options, onChange, editMode, colors, plac
                         style={{ color: colors.text }}
                     >
                         <option value="" className="bg-white dark:bg-slate-800">{placeholder}</option>
-                        {options.map((opt: string) => (
-                            <option key={opt} value={opt} className="bg-white dark:bg-slate-800">{opt}</option>
+                        {cleanOptions.map((opt: string, idx: number) => (
+                            <option key={`${opt}__${idx}`} value={opt} className="bg-white dark:bg-slate-800">{opt}</option>
                         ))}
                     </select>
                     <div className="absolute right-2 top-1/2 transform -translate-y-1/2 pointer-events-none">
@@ -103,6 +147,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
     // Dynamic Property State
     const [availableProperties, setAvailableProperties] = useState<Record<string, string>[]>([]);
     const [dbIncomerOptions, setDbIncomerOptions] = useState<string[]>([]);
+    const [dbIncomerFullProperties, setDbIncomerFullProperties] = useState<Record<string, string>[]>([]);
     const [dbOutgoingOptions, setDbOutgoingOptions] = useState<string[]>([]);
     const [dbOutgoingFullProperties, setDbOutgoingFullProperties] = useState<Record<string, string>[]>([]);
     const [layingOptions, setLayingOptions] = useState<Record<string, string>[]>([]);
@@ -251,62 +296,63 @@ export const PropertiesPanel: React.FC = React.memo(() => {
 
                     const tpOutgoing = outgoingData.properties.filter(p => p["Pole"] === "TP");
                     const tpOutgoingOptions = sortOptionStringsAsc(
-                        tpOutgoing
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i) // Unique
+                        Array.from(new Set(tpOutgoing.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
                     const mccbIncomer = sortOptionStringsAsc(
-                        incomerData.properties
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i)
+                        Array.from(new Set(incomerData.properties.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
                     setDbIncomerOptions(mccbIncomer);
+                    setDbIncomerFullProperties(incomerData.properties);
                     setDbOutgoingOptions(tpOutgoingOptions);
                     setDbOutgoingFullProperties(tpOutgoing);
                 } else if (selectedItem.name === "SPN DB") {
-                    const incomerData = await fetchProperties("MCB Isolator");
-                    const outgoingData = await fetchProperties("MCB");
+                    // CPWD DSR 2025 / IS 732:2019: SPN DB defaults to 2P RCCB incomer (fallback DP MCB)
+                    const [rccbData, mcbData] = await Promise.all([
+                        fetchProperties("RCCB"),
+                        fetchProperties("MCB")
+                    ]);
 
-                    // Incomer DP
+                    const twoPoleRccbs = rccbData.properties.filter(p => p["Pole"] === "2P");
+                    const dpMcbs = mcbData.properties.filter(p => p["Pole"] === "DP");
+                    const incomerRows = twoPoleRccbs.length > 0 ? [...twoPoleRccbs, ...dpMcbs] : dpMcbs;
+
                     const dpIncomer = sortOptionStringsAsc(
-                        incomerData.properties
-                            .filter(p => p["Pole"] === "DP")
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i)
+                        Array.from(new Set(incomerRows.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
-                    // Outgoing SP
-                    const spOutgoing = outgoingData.properties.filter(p => p["Pole"] === "SP");
+                    const spOutgoing = mcbData.properties.filter(p => p["Pole"] === "SP");
                     const spOutgoingOptions = sortOptionStringsAsc(
-                        spOutgoing
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i)
+                        Array.from(new Set(spOutgoing.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
                     setDbIncomerOptions(dpIncomer);
+                    setDbIncomerFullProperties(incomerRows);
                     setDbOutgoingOptions(spOutgoingOptions);
                     setDbOutgoingFullProperties(spOutgoing);
                 } else if (selectedItem.name === "HTPN") {
-                    const incomerData = await fetchProperties("MCB"); // FP
-                    const outgoingData = await fetchProperties("MCB"); // SP
+                    // CPWD DSR 2025 / IS 732:2019: HTPN defaults to 4P RCCB incomer (or FP MCB)
+                    const [rccbData, mcbData] = await Promise.all([
+                        fetchProperties("RCCB"),
+                        fetchProperties("MCB")
+                    ]);
+
+                    const fourPoleRccbs = rccbData.properties.filter(p => p["Pole"] === "4P");
+                    const fpMcbs = mcbData.properties.filter(p => p["Pole"] === "FP");
+                    const incomerRows = fourPoleRccbs.length > 0 ? [...fourPoleRccbs, ...fpMcbs] : fpMcbs;
 
                     const fpIncomer = sortOptionStringsAsc(
-                        incomerData.properties
-                            .filter(p => p["Pole"] === "FP")
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i)
+                        Array.from(new Set(incomerRows.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
-                    const spOutgoing = outgoingData.properties.filter(p => p["Pole"] === "SP");
+                    const spOutgoing = mcbData.properties.filter(p => p["Pole"] === "SP");
                     const spOutgoingOptions = sortOptionStringsAsc(
-                        spOutgoing
-                            .map(p => p["Current Rating"])
-                            .filter((v, i, a) => a.indexOf(v) === i)
+                        Array.from(new Set(spOutgoing.map(p => p["Current Rating"]).filter(Boolean)))
                     );
 
                     setDbIncomerOptions(fpIncomer);
+                    setDbIncomerFullProperties(incomerRows);
                     setDbOutgoingOptions(spOutgoingOptions);
                     setDbOutgoingFullProperties(spOutgoing);
 
@@ -325,8 +371,10 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                         mcb: mcbData.properties,
                         changeOver: changeOverData.properties
                     });
+                    setDbIncomerFullProperties([]);
                 } else {
                     setDbIncomerOptions([]);
+                    setDbIncomerFullProperties([]);
                     setDbOutgoingOptions([]);
                     setDbOutgoingFullProperties([]);
                 }
@@ -344,9 +392,22 @@ export const PropertiesPanel: React.FC = React.memo(() => {
             setIsLoadingProperties(true);
             setDynamicSelectionError(null);
             try {
-                const materialName = selectedConnector.materialType === "Wiring" ? "Wiring" : "Cable";
+                const materialName = selectedConnector.materialType === "Wiring"
+                    ? "Wiring"
+                    : selectedConnector.materialType === "Earthing"
+                        ? "Earthing"
+                        : "Cable";
                 const data = await fetchProperties(materialName);
-                setAvailableProperties(data.properties);
+                if (selectedConnector.materialType === "Earthing") {
+                    const conductorRows = (data.properties || []).filter(row => {
+                        const unit = (row["Unit"] || "").trim().toLowerCase();
+                        const rowType = (row["Type"] || row["Item"] || "").toLowerCase();
+                        return unit === "meter" && !rowType.includes("busbar");
+                    });
+                    setAvailableProperties(conductorRows.length > 0 ? conductorRows : data.properties);
+                } else {
+                    setAvailableProperties(data.properties);
+                }
 
                 if (selectedConnector.materialType === "Cable") {
                     const layingData = await fetchProperties("Laying");
@@ -370,6 +431,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
             // Clear all when nothing is selected
             setAvailableProperties([]);
             setDbIncomerOptions([]);
+            setDbIncomerFullProperties([]);
             setDbOutgoingOptions([]);
             setDbOutgoingFullProperties([]);
             setLayingOptions([]);
@@ -504,8 +566,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
     // Helper to filter options based on preceding selections
     const getFilteredOptions = (key: string, currentValues: Record<string, string>) => {
         if (availableProperties.length === 0) return [];
-        // Exclude non-dropdown keys
-        const allKeys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+        const allKeys = getSelectablePropertyKeys(availableProperties[0]);
 
         const keyIndex = allKeys.indexOf(key);
         if (keyIndex === -1) return []; // Should not happen for dropdown keys
@@ -528,7 +589,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
 
         // Auto-clear downstream properties if they become invalid
         if (availableProperties.length > 0) {
-            const allKeys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+            const allKeys = getSelectablePropertyKeys(availableProperties[0]);
             const keyIndex = allKeys.indexOf(key);
 
             // If the changed key is part of the cascading sequence
@@ -564,7 +625,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
         }
 
         if (availableProperties.length > 0) {
-            const dynamicKeys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+            const dynamicKeys = getSelectablePropertyKeys(availableProperties[0]);
             const candidates = availableProperties.filter(row =>
                 dynamicKeys.every(k => {
                     const v = (newProperties[k] || "").trim();
@@ -593,9 +654,10 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                     }
                 });
 
-                const description = (match["Description"] || "").toString();
-                if (description) {
-                    merged["Description"] = description;
+                for (const metaKey of CATALOG_METADATA_KEYS) {
+                    if (Object.prototype.hasOwnProperty.call(match, metaKey)) {
+                        merged[metaKey] = (match[metaKey] || "").toString();
+                    }
                 }
 
                 setEditedProperties(merged);
@@ -637,7 +699,18 @@ export const PropertiesPanel: React.FC = React.memo(() => {
     };
 
     const handleIncomerChange = (key: string, value: string) => {
-        setEditedIncomer(prev => ({ ...prev, [key]: value }));
+        setEditedIncomer(prev => {
+            if (key === "Current Rating" && dbIncomerFullProperties.length > 0) {
+                const match = dbIncomerFullProperties.find(p => p["Current Rating"] === value);
+                if (match) {
+                    return {
+                        ...match,
+                        ...(prev["SelectedSensitivity"] ? { SelectedSensitivity: prev["SelectedSensitivity"] } : {})
+                    };
+                }
+            }
+            return { ...prev, [key]: value };
+        });
     };
 
     const handleOutgoingChange = (index: number, key: string, value: string) => {
@@ -708,14 +781,21 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                     return;
                 }
             }
+            let savedProperties: Record<string, string> = { ...editedProperties };
             if (availableProperties.length > 0) {
-                const dynamicKeys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+                const dynamicKeys = getSelectablePropertyKeys(availableProperties[0]);
                 const candidates = availableProperties.filter(row =>
                     dynamicKeys.every(k => (editedProperties[k] || "").trim() !== "" && row[k] === (editedProperties[k] || "").trim())
                 );
                 if (candidates.length !== 1) {
                     alert('Please select the combo box properly.');
                     return;
+                }
+                const match = candidates[0];
+                for (const metaKey of CATALOG_METADATA_KEYS) {
+                    if (Object.prototype.hasOwnProperty.call(match, metaKey)) {
+                        savedProperties[metaKey] = (match[metaKey] || "").toString();
+                    }
                 }
             }
             // Phase compatibility pre-check: build the prospective item first
@@ -724,7 +804,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
             if (selectedItem) {
                 let preview: CanvasItem = {
                     ...selectedItem,
-                    properties: [editedProperties],
+                    properties: [savedProperties],
                     accessories: [editedAccessories],
                     incomer: editedIncomer,
                     outgoing: editedOutgoing,
@@ -774,7 +854,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
 
                     let updatedItem = {
                         ...item,
-                        properties: [editedProperties],
+                        properties: [savedProperties],
                         accessories: finalAccessories,
                         incomer: editedIncomer,
                         outgoing: editedOutgoing,
@@ -807,8 +887,9 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                 setEditMode(false);
                 return;
             }
+            let savedConnectorProps: Record<string, string> = { ...editedProperties };
             if (availableProperties.length > 0) {
-                const dynamicKeys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+                const dynamicKeys = getSelectablePropertyKeys(availableProperties[0]);
                 const candidates = availableProperties.filter(row =>
                     dynamicKeys.every(k => (editedProperties[k] || "").trim() !== "" && row[k] === (editedProperties[k] || "").trim())
                 );
@@ -816,10 +897,16 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                     alert('Please select the combo box properly.');
                     return;
                 }
+                const match = candidates[0];
+                for (const metaKey of CATALOG_METADATA_KEYS) {
+                    if (Object.prototype.hasOwnProperty.call(match, metaKey)) {
+                        savedConnectorProps[metaKey] = (match[metaKey] || "").toString();
+                    }
+                }
             }
             // Connector Save Logic
             updateConnector(selectedConnectorIndex, {
-                properties: editedProperties,
+                properties: savedConnectorProps,
                 accessories: [editedAccessories],
                 laying: editedLaying,
                 alternativeCompany1: editedAltComp1,
@@ -1298,7 +1385,11 @@ export const PropertiesPanel: React.FC = React.memo(() => {
             return renderGenericProperties();
         }
 
-        const keys = Object.keys(availableProperties[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+        const keys = getSelectablePropertyKeys(availableProperties[0]);
+        const matchedRow = availableProperties.find(row =>
+            keys.every(k => row[k] === editedProperties[k])
+        );
+        const metaSource = matchedRow || editedProperties;
 
         return (
             <div className="space-y-2">
@@ -1308,7 +1399,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                     const dropdown = renderDropdown(
                         key,
                         key,
-                        options.length > 0 ? options : ["Select..."],
+                        options,
                         editedProperties,
                         (k, v) => {
                             handlePropertyChange(k, v);
@@ -1408,12 +1499,12 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                         <label className="text-xs font-semibold block mb-2" style={{ color: colors.text }}>Accessories</label>
 
                         <div className="grid grid-cols-2 gap-2 mb-2 items-center">
-                            <label className="text-xs" style={{ color: colors.text }}>Orboard Required:</label>
+                            <label className="text-xs" style={{ color: colors.text }}>On-Board Socket Required:</label>
                             {renderCheckbox("", "orboard_required", editedAccessories, handleAccessoryChange)}
                         </div>
 
                         <div className="grid grid-cols-2 gap-2 mb-2 items-center">
-                            <label className="text-xs" style={{ color: colors.text }}>Number of Onboard:</label>
+                            <label className="text-xs" style={{ color: colors.text }}>Number of On-Board Sockets:</label>
                             {renderNumberInput("", "number_of_onboard", 1, 4, editedAccessories, handleAccessoryChange, 1)}
                         </div>
                     </div>
@@ -1448,26 +1539,41 @@ export const PropertiesPanel: React.FC = React.memo(() => {
                     </div>
                 )}
 
-                {/* Always render generic inputs for Rate, Description if they exist in the data or are standard */}
-                <div className="mb-3">
-                    <label className="text-xs block mb-1" style={{ color: colors.text, opacity: 0.8 }}>Rate</label>
-                    <div
-                        className="text-xs font-medium px-2 py-1 rounded border"
-                        style={{
-                            backgroundColor: colors.panelBackground,
-                            color: colors.text,
-                            borderColor: colors.border
-                        }}
-                    >
-                        {/* Rate is usually determined by the combination of properties */}
-                        {(() => {
-                            // Find the row that matches all current selections
-                            const match = availableProperties.find(row =>
-                                keys.every(k => row[k] === editedProperties[k])
-                            );
-                            return match ? match["Rate"] : "—";
-                        })()}
+                {!selectedConnector && selectedItem &&
+                    ["Cable Tray", "Lightning Conductor", "Pole Erection"].includes(selectedItem.name) &&
+                    metaSource["Unit"]?.toLowerCase() === "meter" && (
+                        renderNumberInput("Length (m)", "Length", 0.5, 5000, editedProperties, handlePropertyChange, 1, 0.5)
+                    )}
+
+                {/* Schedule Pricing & Reference Metadata (read-only) */}
+                <div className="mb-3 space-y-1.5 border-t pt-2" style={{ borderColor: colors.border }}>
+                    <div>
+                        <label className="text-xs block mb-1" style={{ color: colors.text, opacity: 0.8 }}>Rate</label>
+                        <div
+                            className="text-xs font-medium px-2 py-1 rounded border"
+                            style={{
+                                backgroundColor: colors.panelBackground,
+                                color: colors.text,
+                                borderColor: colors.border
+                            }}
+                        >
+                            {metaSource["Rate"]
+                                ? `₹ ${metaSource["Rate"]}${metaSource["Unit"] ? ` / ${metaSource["Unit"]}` : ''}`
+                                : "—"}
+                        </div>
                     </div>
+                    {metaSource["GS"] && (
+                        <div className="flex items-center justify-between text-[11px]" style={{ color: colors.text, opacity: 0.75 }}>
+                            <span>Schedule Ref:</span>
+                            <span className="font-mono font-medium">{metaSource["GS"]}</span>
+                        </div>
+                    )}
+                    {metaSource["Rate_Excl_Tax"] && metaSource["Rate_Incl_Tax"] && metaSource["Rate_Excl_Tax"] !== metaSource["Rate_Incl_Tax"] && (
+                        <div className="flex items-center justify-between text-[10px]" style={{ color: colors.text, opacity: 0.65 }}>
+                            <span>Excl / Incl Tax:</span>
+                            <span className="font-mono">{metaSource["Rate_Excl_Tax"]} / {metaSource["Rate_Incl_Tax"]}</span>
+                        </div>
+                    )}
                 </div>
             </div>
         );
@@ -1477,7 +1583,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
     const renderLayingProperties = () => {
         if (layingOptions.length === 0) return null;
 
-        const keys = Object.keys(layingOptions[0]).filter(k => k !== "Item" && k !== "Rate" && k !== "Description" && k !== "GS");
+        const keys = getSelectablePropertyKeys(layingOptions[0]);
 
         // Helper to filter laying options
         const getFilteredLayingOptions = (key: string, currentValues: Record<string, string>) => {
@@ -1518,13 +1624,15 @@ export const PropertiesPanel: React.FC = React.memo(() => {
             <div className="mt-4 pt-4 border-t border-gray-200">
                 <h4 className="text-xs font-bold mb-2" style={{ color: colors.text }}>Laying Details</h4>
                 {keys.map(key => (
-                    renderDropdown(
-                        key,
-                        key,
-                        getFilteredLayingOptions(key, editedLaying).length > 0 ? getFilteredLayingOptions(key, editedLaying) : ["Select..."],
-                        editedLaying,
-                        handleLayingChange
-                    )
+                    <React.Fragment key={key}>
+                        {renderDropdown(
+                            key,
+                            key,
+                            getFilteredLayingOptions(key, editedLaying),
+                            editedLaying,
+                            handleLayingChange
+                        )}
+                    </React.Fragment>
                 ))}
             </div>
         );
@@ -1781,22 +1889,21 @@ export const PropertiesPanel: React.FC = React.memo(() => {
         return null;
     }
 
-    // Check for fixed spec connectors (Point Switch Board / Avg 5A Switch Board)
+    // Point Switch Board OUTGOING circuits to luminaires/fans/bell are billed per point (CPWD DSR Ch. 1);
+    // INCOMING submain feeders (e.g. SPN DB -> Point Switch Board) remain editable as DSR 1.14 wiring.
     const isFixedSpecConnector = selectedConnector && (
         selectedConnector.sourceItem.name === "Point Switch Board" ||
-        selectedConnector.targetItem.name === "Point Switch Board" ||
-        selectedConnector.sourceItem.name === "Avg. 5A Switch Board" ||
-        selectedConnector.targetItem.name === "Avg. 5A Switch Board"
+        selectedConnector.sourceItem.name === "Avg. 5A Switch Board"
     );
 
     if (isFixedSpecConnector) {
         return (
             <div className="h-full flex flex-col" style={{ backgroundColor: colors.panelBackground }}>
                 <div className="p-3 border-b flex items-center justify-between" style={{ borderColor: colors.border }}>
-                    <h2 className="font-semibold text-sm" style={{ color: colors.text }}>Connection Properties</h2>
+                    <h2 className="font-semibold text-sm" style={{ color: colors.text }}>Point Wiring Connection</h2>
                 </div>
-                <div className="p-4 text-xs italic opacity-60" style={{ color: colors.text }}>
-                    Properties for this connection are fixed and cannot be modified.
+                <div className="p-4 text-xs opacity-75 space-y-2" style={{ color: colors.text }}>
+                    <p>Point wiring from a switch board to lights, fans, or call bell is billed per point under CPWD DSR Ch. 1 (fixed 1.5 sq.mm FRLS/HFFR Cu run).</p>
                 </div>
             </div>
         );
@@ -1806,7 +1913,7 @@ export const PropertiesPanel: React.FC = React.memo(() => {
         <div className="h-full flex flex-col" style={{ backgroundColor: colors.panelBackground }}>
             <div className="px-2.5 py-2 border-b flex items-center justify-between" style={{ borderColor: colors.border }}>
                 <h2 className="font-semibold text-sm truncate" style={{ color: colors.text }}>
-                    {selectedItem ? selectedItem.name : (selectedConnector?.materialType === "Wiring" ? "Wire Properties" : "Cable Properties")}
+                    {selectedItem ? selectedItem.name : (selectedConnector?.materialType === "Wiring" ? "Wire Properties" : selectedConnector?.materialType === "Earthing" ? "Earthing Conductor Properties" : "Cable Properties")}
                 </h2>
                 {editMode ? (
                     <div className="flex gap-2 shrink-0">

@@ -18,7 +18,7 @@ export interface LightConnector {
     sourcePointKey: string;
     targetItemId: string;
     targetPointKey: string;
-    materialType: "Cable" | "Wiring";
+    materialType: "Cable" | "Wiring" | "Earthing";
     properties?: Record<string, string>;
     currentValues?: Record<string, string>;
     alternativeCompany1?: string;

@@ -38,6 +38,8 @@ export interface CanvasItem {
     rotation?: number;
 }
 
+export type MaterialType = "Cable" | "Wiring" | "Earthing";
+
 export interface Connector {
     sourceItem: CanvasItem;
     sourcePointKey: string;
@@ -45,7 +47,7 @@ export interface Connector {
     targetPointKey: string;
 
     // New Properties matching C#
-    materialType: "Cable" | "Wiring";
+    materialType: MaterialType;
     properties?: Record<string, string>;
     currentValues?: Record<string, string>;
     alternativeCompany1?: string;

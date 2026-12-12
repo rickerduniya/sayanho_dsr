@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="44" viewBox="0 0 60 44">
+  <rect x="3" y="3" width="54" height="38" fill="#fff" stroke="#000" stroke-width="2.5"/>
+  <circle cx="24" cy="22" r="12" fill="none" stroke="#000" stroke-width="2"/>
+  <polyline points="24,14 24,22 30,25" fill="none" stroke="#000" stroke-width="2"/>
+  <text x="46" y="26" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" font-weight="bold" fill="#000">T</text>
+</svg>

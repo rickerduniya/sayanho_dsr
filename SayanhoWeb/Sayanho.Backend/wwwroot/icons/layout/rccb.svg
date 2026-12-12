@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="52" viewBox="0 0 80 52">
+  <rect x="3" y="3" width="74" height="46" fill="#fff" stroke="#000" stroke-width="3"/>
+  <ellipse cx="40" cy="26" rx="14" ry="10" fill="none" stroke="#000" stroke-width="2.5"/>
+  <line x1="10" y1="26" x2="70" y2="26" stroke="#000" stroke-width="2"/>
+  <text x="40" y="45" text-anchor="middle" font-family="Arial, sans-serif" font-size="9" font-weight="bold" fill="#000">RCCB</text>
+</svg>

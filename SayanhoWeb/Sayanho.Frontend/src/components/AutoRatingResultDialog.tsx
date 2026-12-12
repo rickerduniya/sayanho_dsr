@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useTheme } from '../context/ThemeContext';
 import { Download, CheckCircle, AlertTriangle } from 'lucide-react';
 
@@ -19,15 +20,22 @@ export const AutoRatingResultDialog: React.FC<AutoRatingResultDialogProps> = ({
     message,
     processLog
 }) => {
-    const { colors } = useTheme();
+    const { colors, theme } = useTheme();
 
     if (!isOpen) return null;
 
-    return (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100]" onClick={onClose}>
+    return createPortal(
+        <div
+            data-modal-open="true"
+            className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[9999]"
+            onClick={onClose}
+        >
             <div
                 className="rounded-xl shadow-2xl border w-[600px] max-w-[95vw] max-h-[85vh] flex flex-col overflow-hidden animate-slide-in-top"
-                style={{ backgroundColor: colors.panelBackground, borderColor: colors.border }}
+                style={{
+                    backgroundColor: theme === 'dark' ? '#0d131f' : '#ffffff',
+                    borderColor: colors.border
+                }}
                 onClick={e => e.stopPropagation()}
             >
                 <div className="flex-1 overflow-y-auto p-6 flex flex-col items-center text-center gap-4">
@@ -80,6 +88,7 @@ export const AutoRatingResultDialog: React.FC<AutoRatingResultDialogProps> = ({
                     </button>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };

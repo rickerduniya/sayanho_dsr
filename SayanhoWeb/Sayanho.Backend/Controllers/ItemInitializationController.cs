@@ -39,12 +39,10 @@ namespace Sayanho.Backend.Controllers
             }
 
             var firstProp = defaultValues[0];
-            string company = firstProp.GetValueOrDefault("Company", "");
 
             if (request.Name == "Source")
             {
-                 // Source doesn't have complex logic in the snippet, but we can add default props if needed
-                 // The snippet showed hardcoded properties for Source, but those are likely handled by the frontend or default DB load
+                 // Source properties are handled by frontend defaults
             }
             else if (request.Name == "Main Switch")
             {
@@ -57,7 +55,6 @@ namespace Sayanho.Backend.Controllers
             }
             else if (request.Name == "Change Over Switch")
             {
-                // Ensure default properties are set if missing
                 if (!firstProp.ContainsKey("Current Rating")) firstProp["Current Rating"] = "63 A";
                 if (!firstProp.ContainsKey("Voltage")) firstProp["Voltage"] = "415V TPN";
             }
@@ -72,8 +69,7 @@ namespace Sayanho.Backend.Controllers
             }
             else if (request.Name == "VTPN")
             {
-                // Extract current rating
-                int vtpnCurrentRating = 0;
+                int vtpnCurrentRating = 250;
                 if (firstProp.ContainsKey("Current Rating"))
                 {
                     var match = Regex.Match(firstProp["Current Rating"], @"\d+");
@@ -83,39 +79,28 @@ namespace Sayanho.Backend.Controllers
                     }
                 }
 
-                // Get Incomer options (MCCB)
-                var incomers = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCCB", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company)
-                    .ToList();
+                // Get Incomer options (MCCB - brand neutral, prefer FP then TP)
+                var incomers = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCCB", 2).Properties;
+                var selectedIncomer = incomers.FirstOrDefault(row =>
+                        row.GetValueOrDefault("Pole", "") == "FP" &&
+                        row.GetValueOrDefault("Current Rating", "").Contains($"{vtpnCurrentRating}"))
+                    ?? incomers.FirstOrDefault(row => row.GetValueOrDefault("Current Rating", "").Contains($"{vtpnCurrentRating}"))
+                    ?? incomers.FirstOrDefault();
 
-                Dictionary<string, string>? selectedIncomer = null;
-
-                if (vtpnCurrentRating > 0)
-                {
-                    string targetRating = $"{vtpnCurrentRating}";
-                    selectedIncomer = incomers.FirstOrDefault(row => row.GetValueOrDefault("Current Rating", "").Contains(targetRating));
-
-                    if (selectedIncomer == null)
-                    {
-                        selectedIncomer = incomers.FirstOrDefault();
-                    }
-                }
-                
                 if (selectedIncomer != null)
                 {
-                    response.Incomer = selectedIncomer;
+                    response.Incomer = new Dictionary<string, string>(selectedIncomer);
                 }
 
                 // Get Outgoing options (MCB, TP)
                 var selectedMCBData = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company && row.GetValueOrDefault("Pole") == "TP")
-                    .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
+                    .Where(row => row.GetValueOrDefault("Pole") == "TP")
+                    .OrderBy(row => ParseFirstInt(row.GetValueOrDefault("Current Rating")))
                     .FirstOrDefault();
 
                 if (selectedMCBData != null)
                 {
-                    // Parse Way
-                    string wayText = firstProp.GetValueOrDefault("Way", "0");
+                    string wayText = firstProp.GetValueOrDefault("Way", "4 way (4+12)");
                     var match = Regex.Match(wayText, @"\d+");
                     if (int.TryParse(match.Value, out int wayValue))
                     {
@@ -128,143 +113,197 @@ namespace Sayanho.Backend.Controllers
             }
             else if (request.Name == "SPN DB")
             {
-                // Priority List for SPN DB
-                var priorityList = new List<string> { "40 A", "32 A", "default" }; // Hardcoded from Program.cs logic
-
-                var incomers = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB Isolator", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company && row.GetValueOrDefault("Pole") == "DP")
+                // Default incomer: 2P 30mA RCCB (Sheet 29) per IS 732:2019 & CEA Safety Regs 2023
+                var rccbOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("RCCB", 2).Properties
+                    .Where(row => row.GetValueOrDefault("Pole") == "2P")
                     .ToList();
 
+                var priorityList = new[] { "40 A", "25 A", "63 A" };
                 Dictionary<string, string>? selectedIncomer = null;
-
-                foreach (var priority in priorityList)
+                foreach (var p in priorityList)
                 {
-                    if (priority == "default")
-                    {
-                        selectedIncomer = incomers.OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
-                                                .FirstOrDefault();
-                        break;
-                    }
-
-                    var matchingIncomer = incomers.FirstOrDefault(row => row.GetValueOrDefault("Current Rating") == priority);
-                    if (matchingIncomer != null)
-                    {
-                        selectedIncomer = matchingIncomer;
-                        break;
-                    }
+                    selectedIncomer = rccbOptions.FirstOrDefault(r => string.Equals(r.GetValueOrDefault("Current Rating"), p, StringComparison.OrdinalIgnoreCase));
+                    if (selectedIncomer != null) break;
                 }
-
-                if (selectedIncomer == null)
-                {
-                     selectedIncomer = incomers.OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
-                                                .FirstOrDefault();
-                }
+                selectedIncomer ??= rccbOptions.FirstOrDefault();
 
                 if (selectedIncomer != null)
                 {
-                    response.Incomer = selectedIncomer;
+                    var incomerCopy = new Dictionary<string, string>(selectedIncomer)
+                    {
+                        ["Item"] = "RCCB",
+                        ["SelectedSensitivity"] = "30 mA"
+                    };
+                    response.Incomer = incomerCopy;
                 }
 
                 // Outgoing (MCB, SP)
                 var selectedMCBData = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company && row.GetValueOrDefault("Pole") == "SP")
-                    .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
+                    .Where(row => row.GetValueOrDefault("Pole") == "SP")
+                    .OrderBy(row => ParseFirstInt(row.GetValueOrDefault("Current Rating")))
                     .FirstOrDefault();
 
-                if (selectedMCBData != null)
-                {
-                     // Parse Way (handle "2+4" format)
-                    string wayText = firstProp.GetValueOrDefault("Way", "0");
-                    var match = Regex.Match(wayText, @"(?<=2\+)\d+");
-                    if (!match.Success) match = Regex.Match(wayText, @"\d+"); // Fallback
+                string wayText = firstProp.GetValueOrDefault("Way", "6 way (2+4)");
+                var match = Regex.Match(wayText, @"(?<=2\+)\d+");
+                if (!match.Success) match = Regex.Match(wayText, @"\d+");
 
-                    if (int.TryParse(match.Value, out int wayValue))
+                if (selectedMCBData != null && int.TryParse(match.Value, out int wayValue))
+                {
+                    for (int i = 0; i < wayValue; i++)
                     {
-                        for (int i = 0; i < wayValue; i++)
-                        {
-                            response.Outgoing.Add(new Dictionary<string, string>(selectedMCBData));
-                        }
+                        response.Outgoing.Add(new Dictionary<string, string>(selectedMCBData));
                     }
+                }
+
+                // Auto-attach matching SPN DB Cable End Box (Sheet 18)
+                var endBoxRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("End box for SPN DB", 2).Properties;
+                if (endBoxRows.Count > 0)
+                {
+                    var matchedEndBox = endBoxRows.FirstOrDefault(r =>
+                        ParseFirstInt(r.GetValueOrDefault("Way")) == ParseFirstInt(wayText)) ?? endBoxRows[0];
+                    var acc = new Dictionary<string, string>(matchedEndBox)
+                    {
+                        ["endbox_required"] = "true",
+                        ["Item"] = "End box for SPN DB"
+                    };
+                    response.Accessories.Add(acc);
                 }
             }
             else if (request.Name == "HTPN")
             {
-                 // Priority List for HTPN
-                var priorityList = new List<string> { "63 A", "40 A", "32 A", "25 A", "default" };
-
-                var incomers = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company && row.GetValueOrDefault("Pole") == "FP")
+                // Default incomer: 4P RCCB (Sheet 29) per IS 732:2019 & CEA Safety Regs 2023
+                var rccbOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("RCCB", 2).Properties
+                    .Where(row => row.GetValueOrDefault("Pole") == "4P")
                     .ToList();
 
+                var priorityList = new[] { "63 A", "40 A", "25 A" };
                 Dictionary<string, string>? selectedIncomer = null;
-
-                foreach (var priority in priorityList)
+                foreach (var p in priorityList)
                 {
-                    if (priority == "default")
-                    {
-                        selectedIncomer = incomers.OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
-                                                .FirstOrDefault();
-                        break;
-                    }
-
-                    var matchingIncomer = incomers.FirstOrDefault(row => row.GetValueOrDefault("Current Rating") == priority);
-                    if (matchingIncomer != null)
-                    {
-                        selectedIncomer = matchingIncomer;
-                        break;
-                    }
+                    selectedIncomer = rccbOptions.FirstOrDefault(r => string.Equals(r.GetValueOrDefault("Current Rating"), p, StringComparison.OrdinalIgnoreCase));
+                    if (selectedIncomer != null) break;
                 }
-
-                if (selectedIncomer == null)
-                {
-                     selectedIncomer = incomers.OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
-                                                .FirstOrDefault();
-                }
+                selectedIncomer ??= rccbOptions.FirstOrDefault();
 
                 if (selectedIncomer != null)
                 {
-                    response.Incomer = selectedIncomer;
+                    var incomerCopy = new Dictionary<string, string>(selectedIncomer)
+                    {
+                        ["Item"] = "RCCB",
+                        ["SelectedSensitivity"] = "30 mA"
+                    };
+                    response.Incomer = incomerCopy;
                 }
-                
-                // HTPN Outgoing logic was not explicitly in the snippet provided for HTPN, 
-                // but usually it follows similar patterns. The snippet cut off. 
-                // Assuming similar to VTPN but maybe different pole or just empty for now if not found.
-                // Re-checking snippet... it cut off at line 1599.
-                // I will assume standard MCB TP for HTPN outgoing if not specified, or leave empty if unsure.
-                // Actually, HTPN usually has MCB TP outgoing. I'll add it to be safe, similar to VTPN.
-                
-                // HTPN uses SP (Single Pole) MCBs for outgoing, not TP
-                // Each phase (R, Y, B) has 'wayValue' number of outgoings
+
                 var selectedMCBData = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties
-                    .Where(row => row.GetValueOrDefault("Company") == company && row.GetValueOrDefault("Pole") == "SP")
-                    .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating"), out var rating) ? rating : int.MaxValue)
+                    .Where(row => row.GetValueOrDefault("Pole") == "SP")
+                    .OrderBy(row => ParseFirstInt(row.GetValueOrDefault("Current Rating")))
                     .FirstOrDefault();
 
-                if (selectedMCBData != null)
+                string wayText = firstProp.GetValueOrDefault("Way", "4 way (4+12)");
+                var match = Regex.Match(wayText, @"\d+");
+                if (selectedMCBData != null && int.TryParse(match.Value, out int wayValue))
                 {
-                    string wayText = firstProp.GetValueOrDefault("Way", "0");
-                    var match = Regex.Match(wayText, @"\d+");
-                    if (int.TryParse(match.Value, out int wayValue))
+                    for (int i = 0; i < wayValue * 3; i++)
                     {
-                        // HTPN has 3 phases (R, Y, B), each with 'wayValue' outgoings
-                        // Total outgoings = wayValue * 3
-                        for (int i = 0; i < wayValue * 3; i++)
-                        {
-                            response.Outgoing.Add(new Dictionary<string, string>(selectedMCBData));
-                        }
+                        response.Outgoing.Add(new Dictionary<string, string>(selectedMCBData));
                     }
+                }
+
+                // Auto-attach matching Horizontal TPN DB End Box (Sheet 19)
+                var endBoxRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("End box for Horizontal TPN DB", 2).Properties;
+                if (endBoxRows.Count > 0)
+                {
+                    var matchedEndBox = endBoxRows.FirstOrDefault(r =>
+                        ParseFirstInt(r.GetValueOrDefault("Way")) == ParseFirstInt(wayText)) ?? endBoxRows[0];
+                    var acc = new Dictionary<string, string>(matchedEndBox)
+                    {
+                        ["endbox_required"] = "true",
+                        ["Item"] = "End box for Horizontal TPN DB"
+                    };
+                    response.Accessories.Add(acc);
+                }
+            }
+            else if (request.Name == "Rising Mains")
+            {
+                response.Accessories.Add(new Dictionary<string, string>
+                {
+                    { "Length_m", "12" },
+                    { "TapOff_Count", "4" }
+                });
+            }
+            else if (request.Name == "Transformer" || request.Name == "DG Set")
+            {
+                response.Accessories.Add(new Dictionary<string, string>
+                {
+                    { "earthing_stations_neutral", "2" },
+                    { "earthing_stations_body", "2" },
+                    { "earthing_type", "Copper Plate (With Charcoal & Salt)" }
+                });
+            }
+            else if (request.Name == "VCB Panel")
+            {
+                response.Accessories.Add(new Dictionary<string, string>
+                {
+                    { "earthing_stations_body", "2" },
+                    { "earthing_type", "Copper Plate (With Charcoal & Salt)" }
+                });
+            }
+            else if (request.Name == "Air Conditioning")
+            {
+                string acCat = firstProp.GetValueOrDefault("AC Category", "");
+                bool needsPiping = acCat.Contains("Split", StringComparison.OrdinalIgnoreCase) ||
+                                   acCat.Contains("Cassette", StringComparison.OrdinalIgnoreCase);
+                if (needsPiping)
+                {
+                    response.Accessories.Add(new Dictionary<string, string>
+                    {
+                        { "copper_piping_m", "5" },
+                        { "frls_cable_m", "5" },
+                        { "drain_pipe_m", "5" },
+                        { "auto_piping", "true" }
+                    });
+                }
+            }
+            else if (request.Name == "Fire Alarm System")
+            {
+                string device = firstProp.GetValueOrDefault("Device / Panel", "");
+                if (device.Contains("FACP", StringComparison.OrdinalIgnoreCase))
+                {
+                    response.Accessories.Add(new Dictionary<string, string>
+                    {
+                        { "MaxDevicesPerLoop", "126" },
+                        { "AutoIsolatorPerNDevices", "20" },
+                        { "Loops", device.Contains("Four", StringComparison.OrdinalIgnoreCase) ? "4" : "2" }
+                    });
                 }
             }
             else if (request.Name == "LT Cubical Panel")
             {
-                // Return blank/empty configuration as requested
-                // User will configure Incomers/Couplers/Outgoings manually in UI
-                response.Incomer = new Dictionary<string, string>(); // Empty
-                response.Outgoing = new List<Dictionary<string, string>>(); // Empty
-                response.Accessories = new List<Dictionary<string, string>>(); // Empty
+                response.Incomer = new Dictionary<string, string>();
+                response.Outgoing = new List<Dictionary<string, string>>();
+                response.Accessories = new List<Dictionary<string, string>>();
+            }
+            else if (request.Name == "Earth Busbar")
+            {
+                response.Incomer = new Dictionary<string, string>
+                {
+                    ["Length"] = firstProp.GetValueOrDefault("Length", "1"),
+                    ["Taps"] = firstProp.GetValueOrDefault("Taps", "6"),
+                    ["EarthingType"] = "Combined Body & System Earth Busbar"
+                };
+                response.Outgoing = new List<Dictionary<string, string>>();
+                response.Accessories = new List<Dictionary<string, string>>();
             }
 
             return Ok(response);
+        }
+
+        private static int ParseFirstInt(string? text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return int.MaxValue;
+            var m = Regex.Match(text, @"\d+");
+            return m.Success && int.TryParse(m.Value, out int v) ? v : int.MaxValue;
         }
     }
 

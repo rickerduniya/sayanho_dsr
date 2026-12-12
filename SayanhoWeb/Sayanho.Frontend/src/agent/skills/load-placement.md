@@ -216,11 +216,12 @@ it with `layout_update_component` (omit `rotation`) or delete and re-place it.
 
 ---
 
-## SECTION 3: CEILING FANS
+## SECTION 3: FANS (`bldc_ceiling_fan`, `ac_ceiling_fan`, `ceiling_fan_point`, `wall_fan`, `pedestal_fan`)
 
-`ceiling_fan_point` — always ceiling-mounted at the room centre. This is the
-**only** component that belongs on the ceiling, and therefore the only one that
-uses `purpose: "ceiling"`.
+- **Ceiling fans (`bldc_ceiling_fan` [preferred BEE 5-Star, 35W], `ac_ceiling_fan` [52W], legacy `ceiling_fan_point`)** — always ceiling-mounted at the room centre (`purpose: "ceiling"`, subject to 1200 mm blade sweep clearance).
+- **`wall_fan` (`Wall Fan`, wall-mounted)** — place via `purpose: "wall"` in workshops, corridors, high-bay labs, semi-open kitchens, or verandas where ceiling sweep is obstructed.
+- **`pedestal_fan` (`Pedestal Fan`, portable floor circulator)** — place inside rooms near task desks, podiums, or utility counters (no wall snap required).
+- For CPWD commercial LED grid sizing (`led_panel_2x2` / `led_batten_4ft` / `led_downlight`) and AC tonnage (`layout_suggest_ac_sizing`), load the `cpwd-commercial-systems` skill.
 
 | Room type | Count | Condition |
 |---|---|---|

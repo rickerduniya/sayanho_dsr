@@ -154,9 +154,10 @@ HTPN.in        ← Main Switch.out
 - `Wiring` — final circuits: board output to an end load.
 - `Cable` — feeders: Source→VTPN, VTPN→HTPN, HTPN→SPN DB, HTPN→AC/Geyser,
   SPN DB→Point Switch Board, SPN DB→5A board.
+- `Earthing` — System (Neutral) and Body (Protective) earthing strips/wires (DSR Ch. 5: GI/Cu Strip or 6 SWG GI / 4.0 mm Cu wire). Auto-applied whenever connecting `earth_left`, `earth_right`, `earth_neutral`, `Earthing`, or `Earth Busbar` terminals.
 
 If unsure, `Cable` for anything feeding a board, `Wiring` for anything feeding a
-fitting.
+fitting, `Earthing` for any earth/equipotential link.
 
 ## Recommended execution order
 
@@ -193,3 +194,33 @@ unfed loads as complete.
   from another VTPN. Same-type boards never feed each other.
 - Adding a VTPN for a single-HTPN dwelling.
 - Reusing a point key because the first attempt failed for another reason.
+
+
+---
+
+## Extended SLD Connection Keys & Rules (CPWD Commercial, Equipment & Separated Fans)
+
+When `get_diagram_state_json` reveals commercial equipment, separated fans, or protection items, follow these exact port keys and phase rules:
+
+| Item Name | Input Key(s) | Output Key(s) | Upstream Feeder Rule |
+|---|---|---|---|
+| `LED Light`, `BLDC Fan`, `Ceiling Fan`, `Exhaust Fan`, `Wall Fan`, `Pedestal Fan` | `in` (1-Ph) | — | Prefer a `Point Switch Board` (`out1..outN`), or `SPN DB` / `Lighting Controls` way for dedicated corridor/high-bay LED circuits |
+| `Lighting Controls` | `in` (1-Ph) | `out` (1-Ph) | Feed from `SPN DB` / `Point Switch Board` way; `out` feeds controlled `LED Light` fixtures |
+| `Pole Erection` | `in` (1-Ph) | `out` (1-Ph, optional loop) | Feed outdoor lighting circuit from `SPN DB` / `Lighting Controls` / `Main Switch` (weatherproof feeder) |
+| `Lifts` | `in` (3-Ph `ALL`) | — | Dedicated TP outgoing feeder from `LT Cubical Panel` or `VTPN` (never `SPN DB` or `HTPN`) |
+| `VCB Panel` | `in` (HT / Source), `earth_left`, `earth_right` | `out1`, `out2` | HT intake from utility `Source`; `out1` feeds `Transformer (in)`; dual body earth `earth_left`/`earth_right` → `Earth Busbar`/`Earthing` |
+| `Transformer` | `in`, `earth_left`, `earth_right` | `out` (415 V 3-Ph), `earth_neutral` | Fed by `VCB Panel`; `out` feeds `LT Cubical Panel`; `earth_neutral` → Neutral `Earthing` (`Cu Strip`); body `earth_left`/`earth_right` → `Earth Busbar`/`Earthing` |
+| `DG Set` | `earth_left`, `earth_right` | `out` (415 V 3-Ph), `earth_neutral` | `out` → standby `Change Over Switch`; `earth_neutral` → Neutral `Earthing` (`Cu Strip`); body `earth_left`/`earth_right` → `Earth Busbar`/`Earthing` |
+| `APFC Panel` | `in` (3-Ph `ALL`), `earth_left`, `earth_right` | — | Dedicated TP feeder from `LT Cubical Panel` or `Busbar Chamber` (`ALL` tap); body earth `earth_left`/`earth_right` → `Earth Busbar`/`Earthing` |
+| `UPS` | `in` (1-Ph or 3-Ph per rating), `earth_left`, `earth_right` | `out` (clean 1-Ph or 3-Ph) | `in` from essential `HTPN`/`LT Panel`; `out` feeds critical IT `SPN DB` / `FACP`; body earth → `Earth Busbar`/`Earthing` |
+| `Rising Mains` | `in` (3-Ph), `earth_left`, `earth_right` | `out1`..`out4` (floor tap-offs) | Fed from `LT Cubical Panel`; each `out*` feeds floor `VTPN`/`HTPN`; twin earth risers via `earth_left`/`earth_right` |
+| `LT Cubical Panel` | `in1`, `in2`, `earth_left`, `earth_right` | Dynamic `out*` ways | Check `get_diagram_state_json` for exact SP/TP keys; bond both `earth_left` and `earth_right` to `Earth Busbar` or `Earthing` |
+| `MCCB`, `RCCB`, `MCB Isolator`, `MCB` | `in` | `out` | Series protection link matching upstream/downstream phase (`DP`/`SP` = 1-Ph, `TP`/`TPN`/`FP` = 3-Ph) |
+| `SPN DB`, `HTPN`, `VTPN`, `Busbar Chamber`, `Main Switch`, `Change Over Switch` | `in*`, `earth_left`, `earth_right` | `out*` | All enclosures expose CPWD-green `earth_left`/`earth_right` lugs for direct or loop connection (`6 SWG GI` / `25x5mm Strip`) to `Earth Busbar` or `Earthing` |
+| `Lightning Conductor` | `in` | `out` | Route roof arrestor `out` → `Earthing (in)` dedicated LPS earth pit (`materialType: "Earthing"`) |
+| `Earth Busbar` | `earth_tap1..tap6`, `earth_left`, `earth_right` | `earth_out1`, `earth_out2` | Main Earthing Terminal Bar (`50x5mm Cu Strip`, DSR 5.20). Collects equipment body earth leads on `earth_tap*`, bonds via `earth_out1`/`earth_out2` to dual `Earthing` pits |
+| `Earthing` | `in`, `earth_left`, `earth_right` | — (multi-termination allowed) | CPWD Plate/Pipe Earth Pit receiving System (`earth_neutral`), Body (`earth_left`/`earth_right` / `Earth Busbar`), and LPS (`Lightning Conductor`) connections |
+| `Cable Tray` | `in` | `out` | Structural cable containment node along corridor/shaft runs |
+| `Fire Alarm System` | `in` (230 V 1-Ph) | `out1`, `out2` | Feed FACP `in` from essential/UPS 1-Ph way; loop `out1`/`out2` to zone detectors/hooters if present |
+
+**Tip:** Always confirm dynamic multi-way port names (`out1_Red Phase`, `in1`, etc.) from `get_diagram_state_json` rather than guessing.

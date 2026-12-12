@@ -17,6 +17,7 @@ import {
     COMPONENT_HIERARCHY
 } from './ComponentMapping';
 import { LAYOUT_COMPONENT_DEFINITIONS } from './LayoutComponentDefinitions';
+import { computeConnectionLengthMeters } from './PlacementGeometry';
 import { api } from '../services/api';
 import { getItemDefinition } from './ItemDefinitions';
 import { updateItemVisuals } from './SvgUpdater';
@@ -79,14 +80,54 @@ function getCachedIconContent(iconName: string): Promise<string | undefined> {
     return request;
 }
 
+const SLD_ICON_FALLBACKS: Record<string, string> = {
+    'Source': 'source.svg',
+    'VCB Panel': 'vcb_panel.svg',
+    'Transformer': 'transformer.svg',
+    'DG Set': 'dg_set.svg',
+    'Main Switch': 'main switch.svg',
+    'Change Over Switch': 'change over.svg',
+    'MCCB': 'mccb.svg',
+    'RCCB': 'rccb.svg',
+    'SPN DB': 'SPN DB.svg',
+    'VTPN': 'vtpn.svg',
+    'HTPN': 'HTPN.svg',
+    'Rising Mains': 'rising_mains.svg',
+    'LT Cubical Panel': 'cubicle_panel.svg',
+    'APFC Panel': 'apfc_panel.svg',
+    'UPS': 'ups.svg',
+    'Busbar Chamber': 'busbar_chamber.svg',
+    'Point Switch Board': 'point_switch_board.svg',
+    'Avg. 5A Switch Board': 'avg_5a_switch_board.svg',
+    'Power & Industrial Socket': 'avg_5a_switch_board.svg',
+    'LED Light': 'tube-light.svg',
+    'Lighting Controls': 'lighting_controls.svg',
+    'Pole Erection': 'pole_erection.svg',
+    'BLDC Fan': 'ceiling-fan.svg',
+    'Ceiling Fan': 'ceiling-fan.svg',
+    'Exhaust Fan': 'exhaust-fan.svg',
+    'Wall Fan': 'wall_fan.svg',
+    'Pedestal Fan': 'pedestal_fan.svg',
+    'Fans (AC, Exhaust, Circulator)': 'ceiling-fan.svg',
+    'Air Conditioning': 'split-ac.svg',
+    'Lifts': 'lift.svg',
+    'Earthing': 'earthing_station.svg',
+    'Earth Busbar': 'earth_busbar.svg',
+    'Lightning Conductor': 'lightning_conductor.svg',
+    'Fire Alarm System': 'facp.svg',
+    'Cable Tray': 'cable_tray.svg',
+    'Call Bell': 'call-bell.svg'
+};
+
 async function resolveIconPathForSldName(sldName: string): Promise<string | undefined> {
     try {
         const items = await getItemCatalog();
         const match = items.find(i => i.name === sldName);
-        return match?.iconPath;
+        if (match?.iconPath) return match.iconPath;
     } catch {
-        return undefined;
+        // Ignore and use static fallback below
     }
+    return SLD_ICON_FALLBACKS[sldName];
 }
 
 // =============================================================================
@@ -111,11 +152,19 @@ export interface LoadSummary {
     breakdown: Record<string, { count: number; watts: number }>;
 }
 
+export interface SldSecondarySheet {
+    name: string;
+    type: 'earthing' | 'fire_alarm';
+    items: CanvasItem[];
+    connectors: Connector[];
+}
+
 export interface SldGenerationResult {
     items: CanvasItem[];
     connectors: Connector[];
     syncLinks: Map<string, string>;  // layoutId → sldId
     warnings: string[];
+    secondarySheets?: SldSecondarySheet[];
 }
 
 export interface SldGenerationOptions {
@@ -258,33 +307,70 @@ export function groupByHierarchy(components: LayoutComponent[]): Record<number, 
  * Uses room assignment and proximity
  */
 export function findUpstreamDB(load: LayoutComponent, floorPlan: FloorPlan): LayoutComponent | null {
-    // First check if there's a DB in the same room
+    const loadDef = LAYOUT_COMPONENT_DEFINITIONS[load.type];
+    const loadLevel = getHierarchyLevel(load.type);
+
+    // Discipline-specific routing for ELV / Fire Alarm (IS 2189)
+    if (loadDef?.layer === 'fire_alarm') {
+        if (load.type === 'facp') return null;
+        const facps = floorPlan.components.filter(c => c.type === 'facp');
+        return facps.length > 0 ? findClosestComponent(load, facps) : null;
+    }
+
+    // Earthing pits, LPS finials, cable trays, and DG sources are not fed by power DBs
+    if (load.type === 'earthing_station' || load.type === 'earth_busbar' || load.type === 'lightning_conductor' || load.type === 'cable_tray' || load.type === 'dg_set') {
+        return null;
+    }
+
+    const isElectricalDistributor = (c: LayoutComponent) => {
+        if (c.id === load.id) return false;
+        const cLayer = LAYOUT_COMPONENT_DEFINITIONS[c.type]?.layer;
+        if (cLayer === 'fire_alarm' || c.type === 'earthing_station' || c.type === 'earth_busbar' || c.type === 'lightning_conductor' || c.type === 'cable_tray') return false;
+        return getHierarchyLevel(c.type) < loadLevel;
+    };
+
+    // 1. Check distribution boards in the same room (tier <= 6 includes DBs & Switch Boards)
     if (load.roomId) {
         const roomDBs = floorPlan.components.filter(c =>
             c.roomId === load.roomId &&
-            getHierarchyLevel(c.type) <= 4  // Distribution level or higher
+            isElectricalDistributor(c) &&
+            getHierarchyLevel(c.type) <= 6
         );
         if (roomDBs.length > 0) {
-            // Return the lowest hierarchy level (most downstream) DB that's still upstream of load
             return roomDBs.sort((a, b) => getHierarchyLevel(b.type) - getHierarchyLevel(a.type))[0];
         }
     }
 
-    // Find any sub-distribution (SPN DB, DB box) first
+    // 2. Find closest sub-distribution strictly upstream of this component
     const subDBs = floorPlan.components.filter(c =>
+        isElectricalDistributor(c) &&
         COMPONENT_HIERARCHY.subDistribution.includes(c.type as any)
     );
     if (subDBs.length > 0) {
-        // Find closest by position
         return findClosestComponent(load, subDBs);
     }
 
-    // Fall back to main distribution
+    // 3. Fall back to main distribution (LT Cubical Panel, Rising Mains, HTPN, VTPN)
     const mainDBs = floorPlan.components.filter(c =>
+        isElectricalDistributor(c) &&
         COMPONENT_HIERARCHY.mainDistribution.includes(c.type as any)
     );
     if (mainDBs.length > 0) {
-        return mainDBs[0];
+        return findClosestComponent(load, mainDBs);
+    }
+
+    // 4. Fall back to main switch / substation transformer / HT VCB / upstream Source
+    const substationOrMain = floorPlan.components.filter(c =>
+        isElectricalDistributor(c) &&
+        (
+            COMPONENT_HIERARCHY.mainSwitch.includes(c.type as any) ||
+            COMPONENT_HIERARCHY.transformers.includes(c.type as any) ||
+            COMPONENT_HIERARCHY.htSwitchgear.includes(c.type as any) ||
+            COMPONENT_HIERARCHY.upstream.includes(c.type as any)
+        )
+    );
+    if (substationOrMain.length > 0) {
+        return findClosestComponent(load, substationOrMain);
     }
 
     return null;
@@ -426,19 +512,55 @@ export async function generateSldFromLayout(
         const upstreamDB = findUpstreamDB(candidate.layoutComponent, floorPlan);
         if (upstreamDB && sldItemMap.has(upstreamDB.id)) {
             const sourceItem = sldItemMap.get(upstreamDB.id)!;
-            connectors.push(createConnector(sourceItem, item));
+            connectors.push(
+                createConnector(sourceItem, item, upstreamDB, candidate.layoutComponent, floorPlan)
+            );
         }
     }
 
-    // NOTE: Aggregation disabled to maintain 1:1 mapping between Layout and SLD items
-    // Each Layout component should have its own SLD item for proper bi-directional sync
-    // const aggregatedItems = aggregateSldItems(items, syncLinks);
+    // Partition discipline-specific auxiliary sheets (Earthing & LPS, Fire Alarm)
+    const secondarySheets: SldSecondarySheet[] = [];
+    const earthingIds = new Set(
+        generated
+            .filter(({ candidate, item }) =>
+                item && (candidate.layoutComponent.type === 'earthing_station' || candidate.layoutComponent.type === 'earth_busbar' || candidate.layoutComponent.type === 'lightning_conductor')
+            )
+            .map(({ item }) => item!.uniqueID)
+    );
+    if (earthingIds.size > 0) {
+        secondarySheets.push({
+            name: 'Earthing & LPS',
+            type: 'earthing',
+            items: items.filter(i => earthingIds.has(i.uniqueID)),
+            connectors: []
+        });
+    }
+
+    const fireAlarmIds = new Set(
+        generated
+            .filter(({ candidate, item }) =>
+                item && LAYOUT_COMPONENT_DEFINITIONS[candidate.layoutComponent.type]?.layer === 'fire_alarm'
+            )
+            .map(({ item }) => item!.uniqueID)
+    );
+    if (fireAlarmIds.size > 0) {
+        secondarySheets.push({
+            name: 'Fire Alarm (FDA)',
+            type: 'fire_alarm',
+            items: items.filter(i => fireAlarmIds.has(i.uniqueID)),
+            connectors: connectors.filter(
+                c => (c.sourceItem && fireAlarmIds.has(c.sourceItem.uniqueID)) ||
+                     (c.targetItem && fireAlarmIds.has(c.targetItem.uniqueID))
+            )
+        });
+    }
 
     return {
-        items: items,  // Return items directly without aggregation
+        items,
         connectors,
-        syncLinks: syncLinks,  // Keep original links
-        warnings
+        syncLinks,
+        warnings,
+        ...(secondarySheets.length > 0 ? { secondarySheets } : {})
     };
 }
 
@@ -473,11 +595,19 @@ async function createProperSldItem(
         accessories: []
     };
 
-    // 2. Fetch Properties & Defaults from API
+    // 2. Fetch Properties & Defaults from API (applying CPWD sub-filter when defined)
     try {
         const props = await getCachedItemProperties(sldName);
         if (props?.properties && props.properties.length > 0) {
-            newItem.properties = [props.properties[0]];
+            const subFilter = LAYOUT_COMPONENT_DEFINITIONS[layoutComp.type]?.dbSubFilter;
+            const matchedRow = subFilter
+                ? props.properties.find(row =>
+                    Object.entries(subFilter).every(([k, v]) =>
+                        String(row[k] ?? '').toLowerCase().includes(String(v).toLowerCase())
+                    )
+                  ) || props.properties[0]
+                : props.properties[0];
+            newItem.properties = [{ ...matchedRow }];
         }
         newItem.alternativeCompany1 = props?.alternativeCompany1 || '';
         newItem.alternativeCompany2 = props?.alternativeCompany2 || '';
@@ -535,7 +665,12 @@ async function createProperSldItem(
     }
 
     // 6. DB Initialization (Important for sizing and rendering)
-    if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber"].includes(sldName)) {
+    if ([
+        "HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch",
+        "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber",
+        "LT Cubical Panel", "VCB Panel", "Transformer", "DG Set", "Rising Mains",
+        "Air Conditioning", "Fire Alarm System"
+    ].includes(sldName)) {
         // Initialize logic...
         try {
             // Basic DB init
@@ -567,17 +702,43 @@ async function createProperSldItem(
 }
 
 /**
- * Create a connector between two SLD items
+ * Create a connector between two SLD items with calibrated meter length and CPWD feeder material.
  */
-function createConnector(source: CanvasItem, target: CanvasItem): Connector {
+function createConnector(
+    source: CanvasItem,
+    target: CanvasItem,
+    upstreamComp?: LayoutComponent,
+    downstreamComp?: LayoutComponent,
+    floorPlan?: FloorPlan
+): Connector {
+    let length = 5;
+    if (upstreamComp && downstreamComp && floorPlan) {
+        const matchingConn = floorPlan.connections.find(c =>
+            (c.sourceId === upstreamComp.id && c.targetId === downstreamComp.id) ||
+            (c.targetId === upstreamComp.id && c.sourceId === downstreamComp.id)
+        );
+        const pts = matchingConn && matchingConn.path.length >= 2
+            ? matchingConn.path
+            : [upstreamComp.position, downstreamComp.position];
+        const dropAllowance = upstreamComp.roomId === downstreamComp.roomId ? 1.5 : 2.5;
+        length = computeConnectionLengthMeters(pts, floorPlan.pixelsPerMeter || 50, dropAllowance);
+    }
+
+    // CPWD rule: armoured XLPE Cable for upstream feeders / risers / inter-DB runs;
+    // FRLS copper Conduit Wiring for final sub-circuits from DB / switchboards.
+    const isUpstreamCableFeeder = upstreamComp
+        ? ['main_switch', 'changeover_switch', 'vtpn_db', 'htpn_db', 'lt_cubical_panel', 'busbar_chamber', 'rising_mains', 'transformer', 'vcb_panel', 'dg_set', 'source'].includes(upstreamComp.type) &&
+          (!downstreamComp || getHierarchyLevel(downstreamComp.type) <= 5 || downstreamComp.type === 'industrial_socket_32a' || downstreamComp.type === 'passenger_lift')
+        : false;
+
     return {
         sourceItem: source,
         sourcePointKey: 'out',
         targetItem: target,
         targetPointKey: 'in',
-        materialType: 'Wiring',
-        properties: {},
-        length: 1
+        materialType: isUpstreamCableFeeder ? 'Cable' : 'Wiring',
+        properties: { Length: String(length) },
+        length
     };
 }
 

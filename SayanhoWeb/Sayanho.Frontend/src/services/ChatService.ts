@@ -51,7 +51,7 @@ export interface DiagramCallbacks {
         sourcePointKey: string;
         targetItemId: string;
         targetPointKey: string;
-        materialType?: 'Cable' | 'Wiring';
+        materialType?: 'Cable' | 'Wiring' | 'Earthing';
     }) => Promise<{ connector: Connector; connectorIndex: number } | { error: string }>;
     updateConnector?: (connectorIndex: number, updates: Partial<Connector>) => void;
     deleteConnector?: (connectorIndex: number) => void;
@@ -1560,6 +1560,18 @@ short; the user watches a live action log, so do not narrate every call.`;
             case 'layout_validate':
                 return layoutAgentTools.validateLayout(args.planId);
 
+            case 'layout_suggest_led_grid':
+                return layoutAgentTools.suggestLedGrid(args || {});
+
+            case 'layout_suggest_ac_sizing':
+                return layoutAgentTools.suggestAcSizing(args || {});
+
+            case 'layout_validate_fire_alarm':
+                return layoutAgentTools.validateFireAlarm(args?.planId);
+
+            case 'get_cpwd_estimate_summary':
+                return await layoutAgentTools.getCpwdEstimateSummary();
+
             default:
                 return { error: `Unknown tool: ${toolName}` };
         }
@@ -2403,7 +2415,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             sourcePointKey: String(args?.sourcePointKey || ''),
             targetItemId: dst.id,
             targetPointKey: String(args?.targetPointKey || ''),
-            materialType: (args?.materialType === 'Wiring' ? 'Wiring' : 'Cable')
+            materialType: (args?.materialType === 'Wiring' ? 'Wiring' : args?.materialType === 'Earthing' ? 'Earthing' : 'Cable')
         });
 
         if ('error' in result) return { error: result.error };
@@ -2434,7 +2446,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         if (!updates || typeof updates !== 'object') return { error: 'updates must be an object.' };
 
         const safeUpdates: Partial<Connector> = {};
-        if (updates.materialType === 'Cable' || updates.materialType === 'Wiring') safeUpdates.materialType = updates.materialType;
+        if (updates.materialType === 'Cable' || updates.materialType === 'Wiring' || updates.materialType === 'Earthing') safeUpdates.materialType = updates.materialType;
         if (updates.properties && typeof updates.properties === 'object') {
             const p: Record<string, string> = {};
             Object.entries(updates.properties).forEach(([k, v]) => {
@@ -2945,14 +2957,14 @@ short; the user watches a live action log, so do not narrate every call.`;
                 properties: { itemId: { type: "string" } },
                 required: ["itemId"]
             }),
-            f("connect_items", "Create a connector between two items (source OUT point -> target IN point). Enforces single-phase vs 3-phase compatibility and rejects mismatches with an error naming the correct feeders to use instead — read the error and adapt, do not retry the identical call. Same-type distribution boards never feed each other: SPN DB cannot feed SPN DB, HTPN cannot feed HTPN, VTPN cannot feed VTPN. Single-phase OUT: Source 1-phase, HTPN way, SPN DB, Busbar R/Y/B tap (or 2-bar chamber), LT Panel SP/DP/1P/2P outgoing, Main/Change-Over Switch 230V DP. 3-phase OUT: Source 3-phase, VTPN, Busbar ALL tap (4-bar), LT Panel TP/FP/TPN/3P/4P outgoing, Main/Change-Over Switch 415V TPN/FP. Incomers: HTPN/VTPN need 3-phase, SPN DB and all end loads/switch-boards need single-phase, Busbar/LT Panel/switches follow their Bars/Pole/Voltage config. Unconfigured panels/portals are permissive.", {
+            f("connect_items", "Create a connector between two items (source OUT point -> target IN point, or equipment earth_left/earth_right/earth_neutral -> Earth Busbar -> Earthing). Enforces single-phase vs 3-phase compatibility AND keeps earthing terminals isolated from live power ports. Specify materialType ('Cable', 'Wiring', or 'Earthing'; earthing connections automatically default to 'Earthing'). Same-type distribution boards never feed each other: SPN DB cannot feed SPN DB, HTPN cannot feed HTPN, VTPN cannot feed VTPN. Single-phase OUT: Source 1-phase, HTPN way, SPN DB, Busbar R/Y/B tap (or 2-bar chamber), LT Panel SP/DP/1P/2P outgoing, Main/Change-Over Switch 230V DP. 3-phase OUT: Source 3-phase, VTPN, Busbar ALL tap (4-bar), LT Panel TP/FP/TPN/3P/4P outgoing, Main/Change-Over Switch 415V TPN/FP. Incomers: HTPN/VTPN need 3-phase, SPN DB and all end loads/switch-boards need single-phase, Busbar/LT Panel/switches follow their Bars/Pole/Voltage config. Unconfigured panels/portals are permissive.", {
                 type: "object",
                 properties: {
                     sourceItemId: { type: "string" },
                     sourcePointKey: { type: "string" },
                     targetItemId: { type: "string" },
                     targetPointKey: { type: "string" },
-                    materialType: { type: "string" }
+                    materialType: { type: "string", enum: ["Cable", "Wiring", "Earthing"] }
                 },
                 required: ["sourceItemId", "sourcePointKey", "targetItemId", "targetPointKey"]
             }),
@@ -2993,7 +3005,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 properties: {
                     name: {
                         type: "string",
-                        description: "One of: electrical-design-workflow, load-placement, board-sizing, connection-rules"
+                        description: "One of: electrical-design-workflow, load-placement, board-sizing, connection-rules, cpwd-commercial-systems"
                     }
                 },
                 required: ["name"]
@@ -3037,7 +3049,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     roomId: { type: "string" },
                     purpose: {
                         type: "string",
-                        description: "'wall' for lights (bulb/tube_light are wall mounted), 5A boards and geysers; 'external_wall' for ac_point and exhaust_fan (boundary walls only, never partition walls); 'beside_door' for switch boards; 'ceiling' for ceiling_fan_point only"
+                        description: "'wall' for wall-mounted lights (bulb/tube_light), 5A boards, wall_fan, and geysers; 'external_wall' for ac_point and exhaust_fan (boundary walls only); 'beside_door' for switch boards; 'ceiling' for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED ceiling grids use layout_suggest_led_grid."
                     },
                     count: { type: "number", description: "How many positions you need (default 1)" },
                     planId: { type: "string" }
@@ -3157,7 +3169,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     name: { type: "string" },
                     type: {
                         type: "string",
-                        description: "bedroom | living_room | kitchen | bathroom | toilet | balcony | corridor | staircase | utility | office | dining | storage | pooja | foyer | veranda | terrace | pantry | laundry | dressing | parking | other — pick by use, not by label: sit-out/porch = veranda, wardrobe = dressing, wash area = laundry, powder room = toilet (no geyser), servery = pantry, covered parking = parking, entrance lobby = foyer"
+                        description: "bedroom | living_room | kitchen | bathroom | toilet | balcony | corridor | staircase | utility | office | dining | storage | pooja | foyer | veranda | terrace | pantry | laundry | dressing | parking | substation_room | electrical_shaft | conference_hall | classroom_lab | server_it_room | outdoor_campus | other — pick by use, not by label: sit-out/porch = veranda, wardrobe = dressing, wash area = laundry, powder room = toilet (no geyser), servery = pantry, covered parking = parking, entrance lobby = foyer, transformer/DG room = substation_room, riser shaft = electrical_shaft, board room = conference_hall, lecture/lab = classroom_lab, IT/rack room = server_it_room, yard/street = outdoor_campus"
                     },
                     planId: { type: "string" }
                 },
@@ -3199,6 +3211,32 @@ short; the user watches a live action log, so do not narrate every call.`;
             f("layout_validate", "Cross-check the layout against the schematic: components with no SLD symbol, loads fed by nothing, components outside any room, wall-mounted items floating off every wall, switch boards over door/window spans, missing calibration.", {
                 type: "object",
                 properties: { planId: { type: "string" } }
+            }),
+            f("layout_suggest_led_grid", "Compute CPWD / IS 3646 lumen-method LED ceiling luminaire grid coordinates for a commercial, institutional, or interior room (office, conference_hall, classroom_lab, server_it_room, corridor, etc.). Pass the returned positions directly to layout_place_components.", {
+                type: "object",
+                properties: {
+                    roomId: { type: "string" },
+                    fixtureType: { type: "string", description: "led_panel_2x2 (default) | led_batten_4ft | led_downlight" },
+                    planId: { type: "string" }
+                },
+                required: ["roomId"]
+            }),
+            f("layout_suggest_ac_sizing", "Calculate CPWD thermal rule-of-thumb AC tonnage (TR) and recommend split_ac vs 3-phase cassette_ac for a room.", {
+                type: "object",
+                properties: {
+                    roomId: { type: "string" },
+                    hasSunExposedGlazing: { type: "boolean", description: "Set true if room has large sun-exposed glass windows/facade (adds +20% cooling load)." },
+                    planId: { type: "string" }
+                },
+                required: ["roomId"]
+            }),
+            f("layout_validate_fire_alarm", "Audit IS 2189 Addressable Fire Detection & Alarm coverage (7.5m smoke / 5.3m heat radius, kitchen heat detector rule, FACP/MCP/hooter check) across all rooms on a floor plan.", {
+                type: "object",
+                properties: { planId: { type: "string" } }
+            }),
+            f("get_cpwd_estimate_summary", "Compute the live CPWD DSR 2025 & Dept. SoR 2026 cost estimate summary JSON directly from the active SLD and floor plan rooms: returns Sub-Head subtotals (SH-I to SH-VII), DSR vs Dept SoR breakdown, Contingency 3%, Grand Total, Say Rs., Connected/Diversified kW, and top BOQ items.", {
+                type: "object",
+                properties: {}
             })
         ];
     }

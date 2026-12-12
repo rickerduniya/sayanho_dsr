@@ -149,11 +149,52 @@ namespace Sayanho.Core.Logic
                 return new PhaseInfo(PhaseKind.Unknown, $"{name} outgoing (unconfigured voltage)");
             }
 
+            if (name == "VCB Panel")
+                return new PhaseInfo(PhaseKind.Three, $"VCB Panel outgoing {pointKey} (3-phase HT)");
+
+            if (name == "Transformer")
+                return new PhaseInfo(PhaseKind.Three, "Transformer LT secondary (415V 3-phase Dyn11)");
+
+            if (name == "DG Set")
+                return new PhaseInfo(PhaseKind.Three, "DG Set output (415V 3-phase)");
+
+            if (name == "Rising Mains")
+            {
+                var pole = (props.GetValueOrDefault("Pole", "") ?? "").Trim();
+                if (IsSinglePhasePole(pole))
+                    return new PhaseInfo(PhaseKind.Single, $"Rising Mains tap {pointKey} (single-phase {pole})");
+                return new PhaseInfo(PhaseKind.Three, $"Rising Mains {pointKey} (3-phase)");
+            }
+
+            if (name == "UPS")
+            {
+                var cfg = (props.GetValueOrDefault("Phase Configuration", "") ?? "").Trim();
+                if (cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase))
+                    return new PhaseInfo(PhaseKind.Three, $"UPS outgoing ({cfg})");
+                return new PhaseInfo(PhaseKind.Single, string.IsNullOrEmpty(cfg) ? "UPS outgoing (single-phase)" : $"UPS outgoing ({cfg})");
+            }
+
+            if (name == "MCCB")
+            {
+                var pole = (props.GetValueOrDefault("Pole", "TP") ?? "TP").Trim();
+                return IsSinglePhasePole(pole)
+                    ? new PhaseInfo(PhaseKind.Single, $"MCCB outgoing ({pole}, single-phase)")
+                    : new PhaseInfo(PhaseKind.Three, $"MCCB outgoing ({pole}, 3-phase)");
+            }
+
+            if (name == "RCCB")
+            {
+                var pole = (props.GetValueOrDefault("Pole", "2P") ?? "2P").Trim();
+                return IsThreePhasePole(pole)
+                    ? new PhaseInfo(PhaseKind.Three, $"RCCB outgoing ({pole}, 3-phase)")
+                    : new PhaseInfo(PhaseKind.Single, $"RCCB outgoing ({pole}, single-phase)");
+            }
+
+            if (name is "Cable Tray" or "Pole Erection" or "Lightning Conductor" or "Earthing" or "Portal")
+                return new PhaseInfo(PhaseKind.Unknown, $"{name} (phase-agnostic / infrastructure)");
+
             if (name == "Point Switch Board" || name == "Avg. 5A Switch Board")
                 return new PhaseInfo(PhaseKind.Single, $"{name} outgoing {pointKey} (single-phase)");
-
-            if (name == "Portal")
-                return new PhaseInfo(PhaseKind.Unknown, "Portal (phase follows linked net)");
 
             return new PhaseInfo(PhaseKind.Unknown, $"{name} outgoing {pointKey}");
         }
@@ -168,6 +209,51 @@ namespace Sayanho.Core.Logic
 
             if (name.Contains("VTPN"))
                 return new PhaseInfo(PhaseKind.Three, "VTPN incomer (3-phase)");
+
+            if (name == "VCB Panel")
+                return new PhaseInfo(PhaseKind.Three, "VCB Panel incomer (3-phase HT)");
+
+            if (name == "Transformer")
+                return new PhaseInfo(PhaseKind.Three, "Transformer HV incomer (3-phase Dyn11)");
+
+            if (name == "Rising Mains")
+                return new PhaseInfo(PhaseKind.Three, "Rising Mains incomer (415V 3-phase)");
+
+            if (name == "APFC Panel")
+                return new PhaseInfo(PhaseKind.Three, "APFC Panel incomer (415V 3-phase)");
+
+            if (name == "Lifts")
+                return new PhaseInfo(PhaseKind.Three, "Lifts motor incomer (415V 3-phase)");
+
+            if (name == "UPS")
+            {
+                var cfg = (props.GetValueOrDefault("Phase Configuration", "") ?? "").Trim();
+                if (cfg.Contains("3-Ph In", StringComparison.OrdinalIgnoreCase))
+                    return new PhaseInfo(PhaseKind.Three, $"UPS incomer ({cfg})");
+                return new PhaseInfo(PhaseKind.Single, string.IsNullOrEmpty(cfg) ? "UPS incomer (single-phase)" : $"UPS incomer ({cfg})");
+            }
+
+            if (name == "MCCB")
+            {
+                var pole = (props.GetValueOrDefault("Pole", "TP") ?? "TP").Trim();
+                return IsSinglePhasePole(pole)
+                    ? new PhaseInfo(PhaseKind.Single, $"MCCB incomer ({pole}, single-phase)")
+                    : new PhaseInfo(PhaseKind.Three, $"MCCB incomer ({pole}, 3-phase)");
+            }
+
+            if (name == "RCCB")
+            {
+                var pole = (props.GetValueOrDefault("Pole", "2P") ?? "2P").Trim();
+                return IsThreePhasePole(pole)
+                    ? new PhaseInfo(PhaseKind.Three, $"RCCB incomer ({pole}, 3-phase)")
+                    : new PhaseInfo(PhaseKind.Single, $"RCCB incomer ({pole}, single-phase)");
+            }
+
+            if (name is "Earthing" or "Lightning Conductor" or "Cable Tray" or "Pole Erection")
+                return new PhaseInfo(PhaseKind.Unknown, $"{name} connection (infrastructure / protective)");
+
+            if (name == "DG Set" || name == "Source")
+                return new PhaseInfo(PhaseKind.Unknown, $"{name} has no AC incomer");
 
             if (name == "SPN DB")
                 return new PhaseInfo(PhaseKind.Single, "SPN DB incomer (DP, single-phase)");
@@ -219,10 +305,38 @@ namespace Sayanho.Core.Logic
         }
 
         /// <returns>(ok, error). Unknown on either side is permissive.</returns>
+        private static bool IsEarthingItem(CanvasItem? item)
+        {
+            var n = (item?.Name ?? "").Trim();
+            return string.Equals(n, "Earthing", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(n, "Earth Busbar", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsEarthingPort(CanvasItem? item, string? pointKey)
+        {
+            var k = (pointKey ?? "").Trim();
+            return k.StartsWith("earth", StringComparison.OrdinalIgnoreCase) || IsEarthingItem(item);
+        }
+
         public static (bool Ok, string? Error) ValidateConnectionPhase(
             CanvasItem sourceItem, string sourcePointKey,
             CanvasItem targetItem, string targetPointKey)
         {
+            bool srcIsEarth = IsEarthingPort(sourceItem, sourcePointKey);
+            bool dstIsEarth = IsEarthingPort(targetItem, targetPointKey);
+            bool isLpsToEarth =
+                (string.Equals(sourceItem?.Name, "Lightning Conductor", StringComparison.OrdinalIgnoreCase) && IsEarthingItem(targetItem)) ||
+                (IsEarthingItem(sourceItem) && string.Equals(targetItem?.Name, "Lightning Conductor", StringComparison.OrdinalIgnoreCase));
+
+            if (srcIsEarth || dstIsEarth)
+            {
+                if ((srcIsEarth && dstIsEarth) || isLpsToEarth)
+                {
+                    return (true, null);
+                }
+                return (false, $"Earthing connection mismatch: \"{sourceItem?.Name}\" ({sourcePointKey}) cannot connect to \"{targetItem?.Name}\" ({targetPointKey}). Connect earthing terminals only to Earthing, Earth Busbar, or loop body-earth lugs.");
+            }
+
             var src = GetOutgoingPhaseType(sourceItem, sourcePointKey);
             var dst = GetIncomingPhaseType(targetItem, targetPointKey);
 

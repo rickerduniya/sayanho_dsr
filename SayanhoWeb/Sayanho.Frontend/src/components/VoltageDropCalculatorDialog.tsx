@@ -283,24 +283,6 @@ export const VoltageDropCalculatorDialog: React.FC<VoltageDropCalculatorDialogPr
                         </div>
                     </div>
 
-                    {/* Calculate Button */}
-                    <div className="flex gap-2 pt-2">
-                        <button
-                            onClick={handleCalculate}
-                            disabled={isCalculating}
-                            className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 font-medium"
-                        >
-                            {isCalculating ? 'Calculating...' : 'Calculate'}
-                        </button>
-                        <button
-                            onClick={handleReset}
-                            className="px-4 py-2 border rounded-md hover:bg-gray-100"
-                            style={{ borderColor: colors.border }}
-                        >
-                            Reset
-                        </button>
-                    </div>
-
                     {/* Error */}
                     {error && (
                         <div className="p-3 bg-red-100 border border-red-300 rounded-md text-red-700 text-sm">
@@ -361,7 +343,8 @@ export const VoltageDropCalculatorDialog: React.FC<VoltageDropCalculatorDialogPr
                     <button
                         type="button"
                         onClick={handleReset}
-                        className="px-3 py-1.5 text-xs text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200 transition-colors"
+                        className="px-3 py-1.5 text-xs font-medium opacity-80 hover:opacity-100 transition-opacity"
+                        style={{ color: colors.text }}
                     >
                         Reset Form
                     </button>

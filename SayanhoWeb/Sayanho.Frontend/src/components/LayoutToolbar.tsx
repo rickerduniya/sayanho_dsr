@@ -61,6 +61,10 @@ interface LayoutToolbarProps {
     onToggleWindows?: () => void;
     showRooms?: boolean;
     onToggleRooms?: () => void;
+    visibleLayers?: Record<'distribution' | 'lighting_fans' | 'power_hvac' | 'ht_earthing' | 'fire_alarm', boolean>;
+    onToggleElectricalLayer?: (layer: 'distribution' | 'lighting_fans' | 'power_hvac' | 'ht_earthing' | 'fire_alarm') => void;
+    showFireAlarmCoverage?: boolean;
+    onToggleFireAlarmCoverage?: () => void;
     // Right-hand properties panel
     showInspector?: boolean;
     onToggleInspector?: () => void;
@@ -172,6 +176,10 @@ export const LayoutToolbar: React.FC<LayoutToolbarProps> = ({
     onToggleWindows,
     showRooms = true,
     onToggleRooms,
+    visibleLayers,
+    onToggleElectricalLayer,
+    showFireAlarmCoverage,
+    onToggleFireAlarmCoverage,
     showInspector = true,
     onToggleInspector,
     onNotify
@@ -376,7 +384,7 @@ export const LayoutToolbar: React.FC<LayoutToolbarProps> = ({
                                in light mode it was a black box that clashed with
                                the rest of the UI. Now themed. */
                             <div
-                                className="absolute top-full mt-2 left-1/2 -translate-x-1/2 w-48 rounded-lg shadow-xl p-2 z-50 animate-fade-in flex flex-col gap-1 border"
+                                className="absolute top-full mt-2 left-1/2 -translate-x-1/2 w-56 rounded-lg shadow-xl p-2 z-50 animate-fade-in flex flex-col gap-1 border"
                                 style={{
                                     backgroundColor: colors.panelBackground,
                                     borderColor: colors.border,
@@ -384,7 +392,7 @@ export const LayoutToolbar: React.FC<LayoutToolbarProps> = ({
                                 }}
                             >
                                 <div className="text-[10px] font-bold uppercase opacity-50 px-2 pb-1 border-b mb-1" style={{ borderColor: colors.border }}>
-                                    Visibility
+                                    Architecture Layers
                                 </div>
                                 {([
                                     { label: 'Walls', icon: <Pencil size={12} className="opacity-60" />, visible: showWalls, toggle: onToggleWalls },
@@ -404,6 +412,55 @@ export const LayoutToolbar: React.FC<LayoutToolbarProps> = ({
                                         {layer.label}
                                     </button>
                                 ))}
+                                <div className="text-[10px] font-bold uppercase opacity-50 px-2 pt-1.5 pb-1 border-b mt-1 mb-0.5" style={{ borderColor: colors.border }}>
+                                    CPWD Electrical Layers
+                                </div>
+                                {([
+                                    { id: 'distribution', label: 'Power & Distribution', dot: '#ef4444' },
+                                    { id: 'lighting_fans', label: 'Lighting & Fans', dot: '#eab308' },
+                                    { id: 'power_hvac', label: 'HVAC & Power Outlets', dot: '#3b82f6' },
+                                    { id: 'ht_earthing', label: 'HT & Earthing', dot: '#10b981' },
+                                    { id: 'fire_alarm', label: 'Fire Alarm & ELV', dot: '#f97316' }
+                                ] as const).map(layer => {
+                                    const storeLayers = useLayoutStore.getState().visibleLayers;
+                                    const isVisible = visibleLayers ? visibleLayers[layer.id] : storeLayers[layer.id];
+                                    const toggle = onToggleElectricalLayer
+                                        ? () => onToggleElectricalLayer(layer.id)
+                                        : () => useLayoutStore.getState().toggleLayerVisibility(layer.id);
+                                    return (
+                                        <button
+                                            key={layer.id}
+                                            onClick={toggle}
+                                            className="flex items-center gap-2 px-2 py-1 rounded text-xs transition-colors hover:bg-black/10 dark:hover:bg-white/10"
+                                        >
+                                            <div className={`grid h-3 w-3 place-items-center rounded border ${isVisible ? 'border-blue-500 bg-blue-500' : 'border-current opacity-40'}`}>
+                                                {isVisible && <Check size={10} className="text-white" />}
+                                            </div>
+                                            <span className="h-2 w-2 rounded-full shrink-0" style={{ backgroundColor: layer.dot }} />
+                                            <span className="truncate">{layer.label}</span>
+                                        </button>
+                                    );
+                                })}
+                                <button
+                                    onClick={() => {
+                                        if (onToggleFireAlarmCoverage) onToggleFireAlarmCoverage();
+                                        else useLayoutStore.getState().setShowFireAlarmCoverage(!useLayoutStore.getState().showFireAlarmCoverage);
+                                    }}
+                                    className="flex items-center gap-2 px-2 py-1 mt-0.5 rounded text-xs transition-colors hover:bg-black/10 dark:hover:bg-white/10 border-t pt-1.5"
+                                    style={{ borderColor: colors.border }}
+                                >
+                                    {(() => {
+                                        const faOn = showFireAlarmCoverage ?? useLayoutStore.getState().showFireAlarmCoverage;
+                                        return (
+                                            <>
+                                                <div className={`grid h-3 w-3 place-items-center rounded border ${faOn ? 'border-orange-500 bg-orange-500' : 'border-current opacity-40'}`}>
+                                                    {faOn && <Check size={10} className="text-white" />}
+                                                </div>
+                                                <span className="truncate">FA Radius Overlay (IS 2189)</span>
+                                            </>
+                                        );
+                                    })()}
+                                </button>
                             </div>
                         )}
                     </div>

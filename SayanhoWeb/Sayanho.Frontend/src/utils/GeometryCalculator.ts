@@ -121,6 +121,32 @@ export const calculateGeometry = (item: CanvasItem): { size: Size, connectionPoi
             currentX += sectionWidth + (sec < incomerCount ? couplerWidth : 0);
         }
 
+        newConnectionPoints["earth_left"] = { x: 0, y: Math.round(height / 2) };
+        newConnectionPoints["earth_right"] = { x: width, y: Math.round(height / 2) };
+
+        return {
+            size: { width, height },
+            connectionPoints: newConnectionPoints
+        };
+    }
+
+    if (item.name === "Earth Busbar") {
+        const lengthMeters = Math.max(1, parseFloat(properties["Length"] || item.incomer?.["Length"] || "1") || 1);
+        const width = Math.max(240, Math.round(lengthMeters * 180 + 60));
+        const height = 60;
+        const taps = Math.max(5, Math.min(12, parseInt(properties["Taps"] || item.incomer?.["Taps"] || "6", 10) || 6));
+        const newConnectionPoints: Record<string, Point> = {};
+        const usableW = width - 60;
+        const step = taps > 1 ? usableW / (taps - 1) : 0;
+        for (let i = 0; i < taps; i++) {
+            const x = taps === 1 ? Math.round(width / 2) : Math.round(30 + i * step);
+            newConnectionPoints[`earth_tap${i + 1}`] = { x, y: 0 };
+        }
+        newConnectionPoints["earth_out1"] = { x: Math.round(width / 4), y: height };
+        newConnectionPoints["earth_out2"] = { x: Math.round((3 * width) / 4), y: height };
+        newConnectionPoints["earth_left"] = { x: 0, y: Math.round(height / 2) };
+        newConnectionPoints["earth_right"] = { x: width, y: Math.round(height / 2) };
+
         return {
             size: { width, height },
             connectionPoints: newConnectionPoints
@@ -249,6 +275,9 @@ export const calculateGeometry = (item: CanvasItem): { size: Size, connectionPoi
     } else {
         return null;
     }
+
+    newConnectionPoints["earth_left"] = { x: 0, y: Math.round(height / 2) };
+    newConnectionPoints["earth_right"] = { x: width, y: Math.round(height / 2) };
 
     return {
         size: { width, height },

@@ -584,6 +584,61 @@ namespace Sayanho.Core.Logic
         }
 
         /// <summary>
+        /// Determines whether a downstream SLD item is a pure lighting circuit (IS 732:2019: 3% VD limit vs 5% power/other).
+        /// </summary>
+        public static bool IsLightingLoad(Models.CanvasItem? item)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.Name))
+                return false;
+
+            string name = item.Name.Trim();
+            if (name.Contains("Point Switch Board", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Avg. 5A Switch Board", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Bulb", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Tube Light", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("LED", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Lighting", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Call Bell", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (item.Properties != null && item.Properties.Any())
+            {
+                var p = item.Properties.First();
+                if (p.TryGetValue("Description", out var desc) &&
+                    desc.Contains("light", StringComparison.OrdinalIgnoreCase) &&
+                    !desc.Contains("power", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Returns IS 732:2019 allowed cumulative voltage drop % for the given load category
+        /// (3.0% for lighting circuits, 5.0% for power/other circuits).
+        /// </summary>
+        public static double GetAllowedVoltageDropPercentage(Models.CanvasItem? loadItem, double explicitOverride = -1)
+        {
+            if (explicitOverride > 0)
+                return explicitOverride;
+
+            if (IsLightingLoad(loadItem))
+                return ApplicationSettings.Instance.MaxLightingVoltageDropPercentage > 0
+                    ? ApplicationSettings.Instance.MaxLightingVoltageDropPercentage
+                    : 3.0;
+
+            return ApplicationSettings.Instance.MaxPowerVoltageDropPercentage > 0
+                ? ApplicationSettings.Instance.MaxPowerVoltageDropPercentage
+                : (ApplicationSettings.Instance.MaxVoltageDropPercentage > 0
+                    ? ApplicationSettings.Instance.MaxVoltageDropPercentage
+                    : 5.0);
+        }
+
+        /// <summary>
         /// Check if a cable/wire size meets voltage drop requirements
         /// </summary>
         /// <param name="conductor">Conductor material</param>
@@ -603,10 +658,12 @@ namespace Sayanho.Core.Logic
                 return true; // Always compliant if voltage drop calculation is disabled
             }
 
-            // Use user setting if no specific limit provided
+            // Use user setting if no specific limit provided (IS 732:2019: 5.0% power/general default)
             if (maxAllowedVoltageDropPercent <= 0)
             {
-                maxAllowedVoltageDropPercent = ApplicationSettings.Instance.MaxVoltageDropPercentage;
+                maxAllowedVoltageDropPercent = ApplicationSettings.Instance.MaxPowerVoltageDropPercentage > 0
+                    ? ApplicationSettings.Instance.MaxPowerVoltageDropPercentage
+                    : ApplicationSettings.Instance.MaxVoltageDropPercentage;
             }
 
             // Set default supply voltage based on phase type

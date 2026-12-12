@@ -17,6 +17,7 @@ import workflowSkill from './skills/electrical-design-workflow.md?raw';
 import loadPlacementSkill from './skills/load-placement.md?raw';
 import boardSizingSkill from './skills/board-sizing.md?raw';
 import connectionRulesSkill from './skills/connection-rules.md?raw';
+import cpwdCommercialSkill from './skills/cpwd-commercial-systems.md?raw';
 
 export interface Skill {
     name: string;
@@ -33,27 +34,33 @@ const stripFrontMatter = (raw: string): string =>
 export const SKILLS: Skill[] = [
     {
         name: 'electrical-design-workflow',
-        description: 'Master phase-by-phase workflow: floor plan → loads → switch boards → distribution boards → SLD → verification. Load this first for any full design request.',
+        description: 'Master phase-by-phase workflow across all 27 room types: floor plan → loads (lights, separated fans, sockets, HVAC) → switch boards → distribution/panel boards → SLD → auto-rate → verification & CPWD estimate. Load this first for any full design request.',
         appliesTo: 'layout+sld',
         content: stripFrontMatter(workflowSkill)
     },
     {
         name: 'load-placement',
-        description: 'Comprehensive Indian residential placement guide — quantities, positions, mounting surfaces (all lights are wall mounted; AC points and exhaust fans go on boundary walls only), door-side switch logic, furniture-aware socket placement, and contextual reasoning for every component type.',
+        description: 'Comprehensive room placement guide — quantities, positions, mounting surfaces (residential lights wall-mounted; AC points and exhaust fans on boundary walls only), door-side switch logic, and separated fan duties (BLDC Fan, Ceiling Fan, Exhaust Fan, Wall Fan, Pedestal Fan).',
         appliesTo: 'layout',
         content: stripFrontMatter(loadPlacementSkill)
     },
     {
         name: 'board-sizing',
-        description: 'Counting and sizing SPN DB / HTPN / VTPN boards from the placed loads, valid Way values, spare capacity, and phase balancing.',
+        description: 'Counting and sizing SPN DB / HTPN / VTPN / LT Cubical Panel / Rising Mains / Busbar Chamber / VCB / Transformer / DG / APFC / UPS / Lifts, valid configurations, and Source phase voltage.',
         appliesTo: 'layout+sld',
         content: stripFrontMatter(boardSizingSkill)
     },
     {
         name: 'connection-rules',
-        description: 'Exact SLD wiring map and connection point keys: loads → Point Switch Board → SPN DB → HTPN → VTPN → Source, with AC/geyser on dedicated HTPN ways.',
+        description: 'Exact SLD wiring map and connection point keys across residential, commercial, substation, DG/UPS/APFC, Lifts, Lighting Controls, Pole Erection, Earthing, Lightning Conductor, and FDA Fire Alarm.',
         appliesTo: 'sld',
         content: stripFrontMatter(connectionRulesSkill)
+    },
+    {
+        name: 'cpwd-commercial-systems',
+        description: 'CPWD DSR 2025 & IS 3646 commercial/institutional design rules: lumen-method LED grids (layout_suggest_led_grid), AC tonnage sizing (layout_suggest_ac_sizing), substation/DG/UPS/APFC/Lifts, IS 2189 Fire Alarm coverage, and CPWD BOQ estimate summary.',
+        appliesTo: 'layout+sld',
+        content: stripFrontMatter(cpwdCommercialSkill)
     }
 ];
 

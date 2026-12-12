@@ -12,9 +12,31 @@ export const updateItemVisuals = (item: CanvasItem): string => {
         case "Tube Light":
         case "Ceiling Fan":
         case "Exhaust Fan":
+        case "Wall Fan":
+        case "Pedestal Fan":
         case "Split AC":
         case "Geyser":
         case "Call Bell":
+        case "LED Light":
+        case "BLDC Fan":
+        case "Fans (AC, Exhaust, Circulator)":
+        case "Air Conditioning":
+        case "Power & Industrial Socket":
+        case "Lighting Controls":
+        case "VCB Panel":
+        case "Transformer":
+        case "DG Set":
+        case "APFC Panel":
+        case "UPS":
+        case "Lifts":
+        case "Pole Erection":
+        case "Cable Tray":
+        case "Lightning Conductor":
+        case "MCCB":
+        case "RCCB":
+        case "Rising Mains":
+        case "Earthing":
+        case "Fire Alarm System":
             modified = updateSimpleItemVisuals(doc, item);
             break;
         case "Point Switch Board":
@@ -39,23 +61,143 @@ export const updateItemVisuals = (item: CanvasItem): string => {
         case "Busbar Chamber":
             modified = updateBusbarChamberVisuals(doc, item);
             break;
+        case "Earth Busbar":
+            modified = updateEarthBusbarVisuals(doc, item);
+            break;
     }
 
     if (modified) {
+        if (item.name === "HTPN" || item.name === "VTPN" || item.name === "SPN DB" || item.name === "Busbar Chamber") {
+            syncSideEarthLugs(doc);
+        }
         return new XMLSerializer().serializeToString(doc);
     }
     return item.svgContent;
 };
 
+const syncSideEarthLugs = (doc: Document): void => {
+    const svg = doc.documentElement;
+    if (!svg) return;
+    const width = parseFloat(svg.getAttribute("width") || "0");
+    const height = parseFloat(svg.getAttribute("height") || "0");
+    if (!width || !height) return;
+
+    const existing = doc.getElementById("earth-lugs-group");
+    if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+    }
+
+    const ns = "http://www.w3.org/2000/svg";
+    const g = doc.createElementNS(ns, "g");
+    g.setAttribute("id", "earth-lugs-group");
+    const cy = Math.round(height / 2);
+
+    const addLug = (x1: number, x2: number, cx: number) => {
+        const line = doc.createElementNS(ns, "line");
+        line.setAttribute("x1", String(x1));
+        line.setAttribute("y1", String(cy));
+        line.setAttribute("x2", String(x2));
+        line.setAttribute("y2", String(cy));
+        line.setAttribute("stroke", "#16a34a");
+        line.setAttribute("stroke-width", "2.2");
+        g.appendChild(line);
+
+        const dot = doc.createElementNS(ns, "circle");
+        dot.setAttribute("cx", String(cx));
+        dot.setAttribute("cy", String(cy));
+        dot.setAttribute("r", "3");
+        dot.setAttribute("fill", "#16a34a");
+        dot.setAttribute("stroke", "#14532d");
+        dot.setAttribute("stroke-width", "0.8");
+        g.appendChild(dot);
+    };
+
+    addLug(0, 10, 4);
+    addLug(Math.max(0, width - 10), width, Math.max(4, width - 4));
+    svg.appendChild(g);
+};
+
+const updateEarthBusbarVisuals = (doc: Document, item: CanvasItem): boolean => {
+    const props = item.properties?.[0] || {};
+    const incomer = item.incomer || {};
+    const lengthMeters = Math.max(1, parseFloat(props["Length"] || incomer["Length"] || "1") || 1);
+    const taps = Math.max(5, Math.min(12, parseInt(props["Taps"] || incomer["Taps"] || "6", 10) || 6));
+    const width = Math.max(240, Math.round(lengthMeters * 180 + 60));
+    const height = 60;
+    const rawSpec = (props["Size / Spec"] || props["Item"] || "50x5mm Cu Earth Busbar").trim();
+    const specText = rawSpec.replace(/\s+on Surface/i, '').replace(/Copper Strip/i, 'Cu').replace(/GI Strip/i, 'GI');
+
+    let svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">`;
+    svg += `<rect x="4" y="6" width="${width - 8}" height="${height - 10}" rx="3" fill="none" stroke="#16a34a" stroke-width="1.8"/>`;
+    svg += `<rect x="18" y="20" width="${width - 36}" height="10" rx="1.5" fill="#d97706" stroke="#b45309" stroke-width="1"/>`;
+    svg += `<rect x="26" y="18" width="6" height="14" rx="1" fill="#16a34a"/>`;
+    svg += `<rect x="${width - 32}" y="18" width="6" height="14" rx="1" fill="#16a34a"/>`;
+
+    const usableW = width - 60;
+    const step = taps > 1 ? usableW / (taps - 1) : 0;
+    for (let i = 0; i < taps; i++) {
+        const tx = taps === 1 ? Math.round(width / 2) : Math.round(30 + i * step);
+        svg += `<line x1="${tx}" y1="0" x2="${tx}" y2="20" stroke="#16a34a" stroke-width="2"/>`;
+        svg += `<circle cx="${tx}" cy="25" r="2" fill="#14532d"/>`;
+    }
+    const o1 = Math.round(width / 4);
+    const o2 = Math.round((3 * width) / 4);
+    svg += `<line x1="${o1}" y1="30" x2="${o1}" y2="${height}" stroke="#16a34a" stroke-width="2.5"/>`;
+    svg += `<line x1="${o2}" y1="30" x2="${o2}" y2="${height}" stroke="#16a34a" stroke-width="2.5"/>`;
+    svg += `<line x1="0" y1="30" x2="18" y2="30" stroke="#16a34a" stroke-width="2.5"/>`;
+    svg += `<line x1="${width - 18}" y1="30" x2="${width}" y2="30" stroke="#16a34a" stroke-width="2.5"/>`;
+    svg += `<text x="${Math.round(width / 2)}" y="42" text-anchor="middle" font-family="Arial" font-size="9" font-weight="bold" fill="#16a34a">EARTH BUSBAR (${lengthMeters}m)</text>`;
+    svg += `<text x="${Math.round(width / 2)}" y="52" text-anchor="middle" font-family="Arial" font-size="8.5" font-weight="bold" fill="black">${specText}</text>`;
+    svg += `</svg>`;
+
+    const parser = new DOMParser();
+    const newDoc = parser.parseFromString(svg, "image/svg+xml");
+    const oldRoot = doc.documentElement;
+    const newRoot = newDoc.documentElement;
+    for (let i = 0; i < newRoot.attributes.length; i++) {
+        const attr = newRoot.attributes[i];
+        oldRoot.setAttribute(attr.name, attr.value);
+    }
+    while (oldRoot.firstChild) oldRoot.removeChild(oldRoot.firstChild);
+    while (newRoot.firstChild) oldRoot.appendChild(newRoot.firstChild);
+    return true;
+};
+
+const formatCompactSvgLabel = (raw: string): string => {
+    const clean = raw
+        .replace(/\s*mm width\s*X\s*/gi, "x")
+        .replace(/\s*mm depth\s*X\s*/gi, "x")
+        .replace(/\s*mm thickness/gi, "mm")
+        .replace(/Passenger\s*\(/i, "P (")
+        .replace(/\(Supply & Fix\)/gi, "")
+        .trim();
+    return clean.length > 18 ? `${clean.slice(0, 17).trim()}…` : clean;
+};
+
 const updateSimpleItemVisuals = (doc: Document, item: CanvasItem): boolean => {
-    const power = item.properties[0]?.["Power"];
-    if (power) {
-        // Try finding common IDs for power text
-        const ids = ["text1", "powerText", "Rating"];
+    const props = item.properties?.[0] || {};
+    const rawLabel =
+        props["Capacity"] ||
+        props["Capacity & Stops"] ||
+        props["Tray Size"] ||
+        props["Power / Sweep"] ||
+        props["Length / Size Spec"] ||
+        props["Component Type"] ||
+        props["Voltage & Rating"] ||
+        props["Current Rating"] ||
+        props["Capacity / Spec"] ||
+        props["Wattage / Spec"] ||
+        props["Sweep / Spec"] ||
+        props["Size / Spec"] ||
+        props["Rating / Spec"] ||
+        props["Power"];
+    const displayLabel = rawLabel ? formatCompactSvgLabel(rawLabel) : "";
+    if (displayLabel) {
+        const ids = ["Rating", "powerText", "text1"];
         for (const id of ids) {
             const el = doc.getElementById(id);
             if (el) {
-                el.textContent = power;
+                el.textContent = displayLabel;
                 return true;
             }
         }

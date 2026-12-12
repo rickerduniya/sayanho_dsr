@@ -324,7 +324,9 @@ export function recommendedCeilingFanCount(roomType: string, areaSqm: number): n
         case 'bedroom':
             return areaSqm > 20 ? 2 : 1;
         case 'living_room':
-            return areaSqm > 22 ? 2 : 1;
+        case 'conference_hall':
+        case 'classroom_lab':
+            return areaSqm > 22 ? Math.max(2, Math.round(areaSqm / 12)) : 1;
         case 'dining':
         case 'office':
             return 1;
@@ -1398,6 +1400,58 @@ const SQFT_PER_SQM = 10.763910416709722;
  * rules are written in terms of — an agent reasoning in raw pixel polygons
  * makes worse decisions and cannot explain them.
  */
+export interface CpwdRoomComponentInput {
+    type: string;
+    name: string;
+    count: number;
+    wattage: number;
+}
+
+export interface CpwdRoomAllocationInput {
+    floorName: string;
+    roomName: string;
+    roomType: string;
+    areaSqm: number;
+    areaSqft: number;
+    components: CpwdRoomComponentInput[];
+}
+
+/**
+ * Aggregate placed floor-plan components per room into CPWD estimate allocation inputs.
+ */
+export function buildCpwdRoomsFromFloorPlans(
+    floorPlans: FloorPlan[],
+    componentDefs: Record<string, { name?: string; defaultWattage?: number }>
+): CpwdRoomAllocationInput[] {
+    return floorPlans.flatMap(fp => {
+        const ppm = fp.pixelsPerMeter || 50;
+        return fp.rooms.map(rm => {
+            const compsInRoom = fp.components.filter(c => c.roomId === rm.id);
+            const grouped = new Map<string, CpwdRoomComponentInput>();
+            for (const comp of compsInRoom) {
+                const def = componentDefs[comp.type];
+                const w = Number(comp.properties?.wattage ?? def?.defaultWattage ?? 0);
+                const key = `${comp.type}__${w}`;
+                const existing = grouped.get(key);
+                if (existing) {
+                    existing.count += 1;
+                } else {
+                    grouped.set(key, { type: comp.type, name: def?.name || comp.type, count: 1, wattage: w });
+                }
+            }
+            const areaSqm = getRoomAreaSqm(rm, ppm);
+            return {
+                floorName: fp.name || 'Floor Plan',
+                roomName: rm.name || rm.type,
+                roomType: rm.type,
+                areaSqm,
+                areaSqft: Number((areaSqm * SQFT_PER_SQM).toFixed(1)),
+                components: Array.from(grouped.values())
+            };
+        });
+    });
+}
+
 export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {
     const ppm = plan.pixelsPerMeter || 50;
 
@@ -1443,4 +1497,223 @@ export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {
             ...(room.detectedName ? { detectedName: room.detectedName } : {})
         };
     });
+}
+
+// ---------------------------------------------------------------------------
+// CPWD / IS 3646 / IS 2189 Engineering Helpers (Sprint 3)
+// ---------------------------------------------------------------------------
+
+/** Target maintained illuminance (lux) per IS 3646 / CPWD General Specifications. */
+export const CPWD_LUX_TARGETS: Record<string, number> = {
+    living_room: 150,
+    bedroom: 100,
+    kitchen: 200,
+    bathroom: 100,
+    toilet: 100,
+    corridor: 75,
+    balcony: 75,
+    dining: 150,
+    office: 300,
+    utility: 150,
+    pantry: 150,
+    laundry: 150,
+    storage: 100,
+    dressing: 200,
+    pooja: 150,
+    foyer: 150,
+    veranda: 75,
+    terrace: 50,
+    parking: 50,
+    staircase: 100,
+    substation_room: 250,
+    electrical_shaft: 150,
+    conference_hall: 350,
+    classroom_lab: 400,
+    server_it_room: 400,
+    outdoor_campus: 50,
+    other: 150,
+};
+
+export interface LedGridRecommendation {
+    targetLux: number;
+    requiredLumens: number;
+    fixtureLumens: number;
+    fixtureWattage: number;
+    recommendedCount: number;
+    rows: number;
+    cols: number;
+    points: Point[];
+}
+
+/**
+ * Computes CPWD / IS 3646 room luminaire count using the lumen method:
+ * N = (E * A) / (Phi * UF * MF), with UF = 0.65, MF = 0.80.
+ */
+export function calculateLedFixtureGrid(
+    room: Room,
+    pixelsPerMeter = 50,
+    fixtureType: 'led_panel_2x2' | 'led_batten_4ft' | 'led_downlight' = 'led_panel_2x2'
+): LedGridRecommendation {
+    const areaSqm = getRoomAreaSqm(room, pixelsPerMeter);
+    const targetLux = CPWD_LUX_TARGETS[room.type] ?? 150;
+    const spec = fixtureType === 'led_panel_2x2'
+        ? { lumens: 3600, watts: 36 }
+        : fixtureType === 'led_batten_4ft'
+            ? { lumens: 2000, watts: 20 }
+            : { lumens: 1500, watts: 15 };
+
+    const uf = 0.65;
+    const mf = 0.80;
+    const requiredLumens = targetLux * areaSqm;
+    const rawCount = Math.ceil(requiredLumens / Math.max(1, spec.lumens * uf * mf));
+    const count = Math.max(1, Math.min(24, rawCount));
+
+    const bounds = getRoomBounds(room);
+    const points: Point[] = [];
+    let rows = 1;
+    let cols = count;
+
+    if (bounds && bounds.width > 0 && bounds.height > 0) {
+        const aspect = bounds.width / bounds.height;
+        cols = Math.max(1, Math.round(Math.sqrt(count * aspect)));
+        rows = Math.max(1, Math.ceil(count / cols));
+        while (rows * cols < count) cols++;
+
+        const dx = bounds.width / cols;
+        const dy = bounds.height / rows;
+        for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+                if (points.length >= count) break;
+                const pt = {
+                    x: Math.round(bounds.x1 + (c + 0.5) * dx),
+                    y: Math.round(bounds.y1 + (r + 0.5) * dy)
+                };
+                if (isPointInRoom(pt, room)) {
+                    points.push(pt);
+                }
+            }
+        }
+        if (points.length === 0) {
+            points.push(getRoomInteriorPoint(room));
+        }
+    } else {
+        points.push(getRoomInteriorPoint(room));
+    }
+
+    return {
+        targetLux,
+        requiredLumens: Math.round(requiredLumens),
+        fixtureLumens: spec.lumens,
+        fixtureWattage: spec.watts,
+        recommendedCount: count,
+        rows,
+        cols,
+        points
+    };
+}
+
+/**
+ * Estimates Split / Cassette AC tonnage for a room (~14 sqm per 1.0 TR, adjusted for glazing/occupancy).
+ */
+export function calculateAcTonnageForRoom(
+    room: Room,
+    pixelsPerMeter = 50,
+    hasSunExposedGlazing = false
+): { areaSqm: number; areaSqft: number; recommendedTR: number; suggestedType: 'split_ac' | 'cassette_ac' } {
+    const areaSqm = getRoomAreaSqm(room, pixelsPerMeter);
+    const areaSqft = areaSqm * SQFT_PER_SQM;
+    const factor = hasSunExposedGlazing ? 1.15 : 1.0;
+    const rawTR = (areaSqm / 13.5) * factor;
+    const standardSizes = [1.0, 1.5, 2.0, 3.0, 4.0];
+    const recommendedTR = standardSizes.find(s => s >= rawTR) ?? Math.ceil(rawTR * 2) / 2;
+    const suggestedType = recommendedTR >= 2.0 && (room.type === 'conference_hall' || room.type === 'classroom_lab' || room.type === 'server_it_room')
+        ? 'cassette_ac'
+        : 'split_ac';
+
+    return {
+        areaSqm: Number(areaSqm.toFixed(2)),
+        areaSqft: Number(areaSqft.toFixed(1)),
+        recommendedTR,
+        suggestedType
+    };
+}
+
+/**
+ * Converts a layout connection polyline into real-world metres (plus standard vertical drops/risers),
+ * using the calibrated floor plan `pixelsPerMeter`.
+ */
+export function computeConnectionLengthMeters(
+    points: Point[],
+    pixelsPerMeter = 50,
+    verticalDropAllowanceMeters = 1.5
+): number {
+    const ppm = pixelsPerMeter > 0 ? pixelsPerMeter : 50;
+    let totalPx = 0;
+    for (let i = 1; i < points.length; i++) {
+        totalPx += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    const horizontalMeters = totalPx / ppm;
+    return Math.max(1.0, Number((horizontalMeters + verticalDropAllowanceMeters).toFixed(1)));
+}
+
+/**
+ * Validates IS 2189 Fire Alarm detector spacing inside rooms:
+ * - Smoke detector coverage radius: 7.5 m (area <= ~100 sqm, spacing <= 10.6 m)
+ * - Heat detector coverage radius: 5.3 m
+ */
+export function validateFireAlarmCoverage(plan: FloorPlan): {
+    totalRoomsNeedingDetection: number;
+    coveredRooms: number;
+    gaps: Array<{ roomId: string; roomName: string; issue: string }>;
+} {
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const detectors = plan.components.filter(c =>
+        c.type === 'smoke_detector' || c.type === 'heat_detector'
+    );
+    const exemptTypes = new Set(['bathroom', 'toilet', 'balcony', 'parking']);
+    const targetRooms = plan.rooms.filter(r => !exemptTypes.has(r.type));
+    const gaps: Array<{ roomId: string; roomName: string; issue: string }> = [];
+    let coveredRooms = 0;
+
+    for (const room of targetRooms) {
+        const roomDetectors = detectors.filter(d => d.roomId === room.id || isPointInRoom(d.position, room));
+        if (roomDetectors.length === 0) {
+            gaps.push({
+                roomId: room.id,
+                roomName: room.name || room.type,
+                issue: 'No smoke or heat detector in room (IS 2189 requires 7.5m smoke / 5.3m heat radius coverage)'
+            });
+            continue;
+        }
+
+        // Check if every room vertex lies within the coverage radius of at least one detector
+        let allVerticesCovered = true;
+        for (const v of room.polygon) {
+            const coveredByAny = roomDetectors.some(det => {
+                const radiusM = det.type === 'heat_detector' ? 5.3 : 7.5;
+                const distM = Math.hypot(v.x - det.position.x, v.y - det.position.y) / ppm;
+                return distM <= radiusM;
+            });
+            if (!coveredByAny) {
+                allVerticesCovered = false;
+                break;
+            }
+        }
+
+        if (!allVerticesCovered) {
+            gaps.push({
+                roomId: room.id,
+                roomName: room.name || room.type,
+                issue: 'Detector does not cover full room corners within IS 2189 radius (7.5m smoke / 5.3m heat)'
+            });
+        } else {
+            coveredRooms++;
+        }
+    }
+
+    return {
+        totalRoomsNeedingDetection: targetRooms.length,
+        coveredRooms,
+        gaps
+    };
 }

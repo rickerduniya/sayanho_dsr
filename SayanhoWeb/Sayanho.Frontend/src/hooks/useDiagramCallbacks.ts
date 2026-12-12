@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useStore } from '../store/useStore';
 import { api } from '../services/api';
-import { CanvasItem, Connector, ItemData } from '../types';
+import { CanvasItem, Connector, ItemData, MaterialType } from '../types';
 import { DiagramCallbacks } from '../services/ChatService';
 import { getItemDefinition, LOAD_ITEM_DEFAULTS, DefaultRulesEngine } from '../utils/DefaultRulesEngine';
 import { calculateGeometry } from '../utils/GeometryCalculator';
@@ -23,7 +23,7 @@ import { updateItemVisuals } from '../utils/SvgUpdater';
 import { fetchProperties } from '../utils/api';
 import { sortOptionStringsAsc } from '../utils/sortUtils';
 import { createConnectorWithDefaults } from '../utils/ConnectorFactory';
-import { findIncompatibleConnectorsForItem } from '../utils/PhaseCompatibility';
+import { allowsMultipleEarthConnections, findIncompatibleConnectorsForItem, isEarthingPort } from '../utils/PhaseCompatibility';
 import { applyAutoArrange } from '../utils/AutoArrange';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
 
@@ -221,7 +221,7 @@ export const useDiagramCallbacks = (showToast: ShowToast) => {
         sourcePointKey: string;
         targetItemId: string;
         targetPointKey: string;
-        materialType?: 'Cable' | 'Wiring';
+        materialType?: MaterialType;
     }): Promise<{ connector: Connector; connectorIndex: number } | { error: string }> => {
         const store = useStore.getState();
         const currentSheet = store.getCurrentSheet();
@@ -242,23 +242,31 @@ export const useDiagramCallbacks = (showToast: ShowToast) => {
             };
         }
 
+        const allowMultiSrc = allowsMultipleEarthConnections(sourceItem, args.sourcePointKey);
+        const allowMultiDst = allowsMultipleEarthConnections(targetItem, args.targetPointKey);
+
         // Reject a duplicate on the same key before creating anything. The rule
         // "one connector per point key" is the single most common thing an agent
         // gets wrong, and a clear error teaches it faster than a silent overlap.
-        const keyTaken = currentSheet.storedConnectors.some(c =>
+        const keyTaken = !allowMultiSrc && currentSheet.storedConnectors.some(c =>
             (c.sourceItem?.uniqueID === sourceItem.uniqueID && c.sourcePointKey === args.sourcePointKey) ||
             (c.targetItem?.uniqueID === sourceItem.uniqueID && c.targetPointKey === args.sourcePointKey)
         );
         if (keyTaken) {
             return { error: `${sourceItem.name} point "${args.sourcePointKey}" is already connected. Use a free output, or add another board.` };
         }
-        const targetKeyTaken = currentSheet.storedConnectors.some(c =>
+        const targetKeyTaken = !allowMultiDst && currentSheet.storedConnectors.some(c =>
             (c.targetItem?.uniqueID === targetItem.uniqueID && c.targetPointKey === args.targetPointKey) ||
             (c.sourceItem?.uniqueID === targetItem.uniqueID && c.sourcePointKey === args.targetPointKey)
         );
         if (targetKeyTaken) {
             return { error: `${targetItem.name} point "${args.targetPointKey}" is already connected.` };
         }
+
+        const isEarthPair =
+            args.materialType === 'Earthing' ||
+            isEarthingPort(sourceItem, args.sourcePointKey) ||
+            isEarthingPort(targetItem, args.targetPointKey);
 
         const beforeCount = currentSheet.storedConnectors.length;
         const result = await createConnectorWithDefaults({
@@ -268,7 +276,7 @@ export const useDiagramCallbacks = (showToast: ShowToast) => {
             sourcePointKey: args.sourcePointKey,
             targetItem,
             targetPointKey: args.targetPointKey,
-            materialType: args.materialType || 'Cable'
+            materialType: isEarthPair ? 'Earthing' : (args.materialType || 'Cable')
         });
 
         if (result.error) return { error: result.error };

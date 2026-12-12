@@ -7,6 +7,15 @@ using Microsoft.Data.Sqlite;
 
 namespace Sayanho.Core.Logic
 {
+    public class ScheduleIndexEntry
+    {
+        public string Item { get; set; } = string.Empty;
+        public string Sheet { get; set; } = string.Empty;
+        public string Chapter { get; set; } = string.Empty;
+        public string PriorityTaxBasis { get; set; } = string.Empty;
+        public string Source { get; set; } = string.Empty;
+    }
+
     public static class DatabaseLoader
     {
         private static string dbPath = string.Empty;
@@ -23,13 +32,29 @@ namespace Sayanho.Core.Logic
             dbPath = Path.Combine(appData, "schedule.db");
 
             bool dbCreated = false;
-            
-            // If DB does not exist, attempt auto-migration from Schedule.xlsx or Schedule_encrypted.xlsx
-            if (!File.Exists(dbPath))
+            string excel = Path.Combine(contentRootPath, "Schedule.xlsx");
+            bool needsMigration = !File.Exists(dbPath);
+
+            if (!needsMigration && File.Exists(excel))
+            {
+                // Re-migrate if Schedule.xlsx was updated or if DB is missing CPWD_Settings_DAR
+                try
+                {
+                    if (File.GetLastWriteTimeUtc(excel) > File.GetLastWriteTimeUtc(dbPath) || !HasCpwdSchema(dbPath))
+                    {
+                        needsMigration = true;
+                    }
+                }
+                catch
+                {
+                    needsMigration = true;
+                }
+            }
+
+            if (needsMigration)
             {
                 try
                 {
-                    string excel = Path.Combine(contentRootPath, "Schedule.xlsx");
                     if (!File.Exists(excel))
                     {
                         string enc = Path.Combine(contentRootPath, "Schedule_encrypted.xlsx");
@@ -54,10 +79,10 @@ namespace Sayanho.Core.Logic
                         ScheduleMigrator.ConvertExcelToDatabase(excel, dbPath, null);
                         dbCreated = true;
                     }
-                    
+
                     if (dbCreated)
                     {
-                        Console.WriteLine($"Database automatically created at: {dbPath}");
+                        Console.WriteLine($"Database automatically created/migrated at: {dbPath}");
                     }
                 }
                 catch (Exception ex)
@@ -67,6 +92,24 @@ namespace Sayanho.Core.Logic
             }
 
             initialized = true;
+        }
+
+        private static bool HasCpwdSchema(string sqlitePath)
+        {
+            try
+            {
+                var cs = new SqliteConnectionStringBuilder { DataSource = sqlitePath, Mode = SqliteOpenMode.ReadOnly };
+                using var conn = new SqliteConnection(cs.ToString());
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='CPWD_Settings_DAR'";
+                var count = Convert.ToInt32(cmd.ExecuteScalar());
+                return count > 0;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static SqliteConnection OpenConnection()
@@ -82,7 +125,7 @@ namespace Sayanho.Core.Logic
             return conn;
         }
 
-        public static (List<Dictionary<string, string>> Properties, string AlternativeCompany1, string AlternativeCompany2) LoadDefaultPropertiesFromDatabase(string itemName, int condition)
+        public static (List<Dictionary<string, string>> Properties, string AlternativeCompany1, string AlternativeCompany2) LoadDefaultPropertiesFromDatabase(string itemName, int condition, string? taxParityMode = null)
         {
             var list = new List<Dictionary<string, string>>();
             string alt1 = string.Empty;
@@ -91,27 +134,45 @@ namespace Sayanho.Core.Logic
 
             if (!initialized)
             {
-                 // Fallback or throw? For now, assume initialized or return empty
-                 return (list, alt1, alt2);
+                return (list, alt1, alt2);
             }
+
+            string effectiveTaxMode = string.IsNullOrWhiteSpace(taxParityMode)
+                ? ApplicationSettings.Instance.TaxParityMode
+                : taxParityMode;
 
             using var conn = OpenConnection();
             // 1) resolve sheet from Index
             string sheet = string.Empty;
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = "SELECT \"Sheet\" FROM \"Index\" WHERE \"Item\" = $item";
+                cmd.CommandText = "SELECT \"Sheet\" FROM \"Index\" WHERE \"Item\" = $item COLLATE NOCASE";
                 cmd.Parameters.AddWithValue("$item", itemName);
                 var result = cmd.ExecuteScalar();
-                if (result == null) return (list, alt1, alt2);
-                sheet = Convert.ToString(result);
+                if (result != null)
+                {
+                    sheet = Convert.ToString(result) ?? string.Empty;
+                }
             }
+
+            // Fallback for sub-items stored inside another sheet (e.g. Blanking Plate in Sheet 4)
+            if (string.IsNullOrWhiteSpace(sheet) && string.Equals(itemName, "Blanking Plate", StringComparison.OrdinalIgnoreCase))
+            {
+                sheet = "4";
+            }
+            if (string.IsNullOrWhiteSpace(sheet) && string.Equals(itemName, "Fans (AC, Exhaust, Circulator)", StringComparison.OrdinalIgnoreCase))
+            {
+                sheet = "35";
+                itemName = "Ceiling Fan";
+            }
+
+            if (string.IsNullOrWhiteSpace(sheet)) return (list, alt1, alt2);
 
             // 2) fetch rows for itemName
             var rows = new List<Dictionary<string, string>>();
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item";
+                cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item COLLATE NOCASE";
                 cmd.Parameters.AddWithValue("$item", itemName);
                 using var reader = cmd.ExecuteReader();
                 var cols = new List<string>();
@@ -128,26 +189,51 @@ namespace Sayanho.Core.Logic
             }
             if (rows.Count == 0) return (list, alt1, alt2);
 
-            // Build output dictionaries taking only columns between Item and Rate and add Rate, Description, GS
+            // Build output dictionaries taking only selectable property columns between Item and first rate/tax column
             foreach (var row in rows)
             {
                 var outRow = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                // Determine ordering around Item..Rate if present
                 var keys = new List<string>(row.Keys);
-                int iItem = keys.IndexOf("Item");
-                int iRate = keys.IndexOf("Rate");
-                if (iItem >= 0 && iRate >= 0 && iRate > iItem)
+                var rateInfo = ResolveRateColumnInfo(keys, effectiveTaxMode);
+
+                int iItem = keys.FindIndex(k => string.Equals(k, "Item", StringComparison.OrdinalIgnoreCase));
+                if (iItem >= 0 && rateInfo.FirstMetaOrRateIdx > iItem)
                 {
-                    for (int i = iItem + 1; i < iRate; i++)
+                    for (int i = iItem + 1; i < rateInfo.FirstMetaOrRateIdx; i++)
                     {
                         var k = keys[i];
                         outRow[k] = row.GetValueOrDefault(k, string.Empty);
                     }
                 }
-                // Always add Rate if present
-                if (row.ContainsKey("Rate")) outRow["Rate"] = row["Rate"];
+
+                // Always inject canonical Rate plus tax-transparent & metadata columns
+                string canonicalRate = !string.IsNullOrEmpty(rateInfo.CanonicalRateCol)
+                    ? row.GetValueOrDefault(rateInfo.CanonicalRateCol, string.Empty)
+                    : string.Empty;
+                outRow["Rate"] = canonicalRate;
+
+                string exclRate = !string.IsNullOrEmpty(rateInfo.ExclCol)
+                    ? row.GetValueOrDefault(rateInfo.ExclCol, string.Empty)
+                    : string.Empty;
+                string inclRate = !string.IsNullOrEmpty(rateInfo.InclCol)
+                    ? row.GetValueOrDefault(rateInfo.InclCol, string.Empty)
+                    : canonicalRate;
+
+                // For mixed Sheet 36 P1 rows, Rate (Schedule) already includes GST+LWC
+                if (row.TryGetValue("Tax Basis", out var taxBasis) &&
+                    taxBasis.Contains("Incl.", StringComparison.OrdinalIgnoreCase))
+                {
+                    exclRate = string.Empty;
+                }
+
+                outRow["Rate_Excl_Tax"] = exclRate;
+                outRow["Rate_Incl_Tax"] = inclRate;
+
+                if (row.ContainsKey("Unit")) outRow["Unit"] = row["Unit"];
                 if (row.ContainsKey("Description")) outRow["Description"] = row["Description"];
                 if (row.ContainsKey("GS")) outRow["GS"] = row["GS"];
+                if (row.ContainsKey("Source")) outRow["Source"] = row["Source"];
+                if (row.ContainsKey("Tax Basis")) outRow["Tax Basis"] = row["Tax Basis"];
 
                 list.Add(outRow);
                 if (condition == 1) break;
@@ -157,19 +243,19 @@ namespace Sayanho.Core.Logic
             if (condition == 1 && list.Count > 0)
             {
                 var baseSpecs = new Dictionary<string, string>(list[0], StringComparer.OrdinalIgnoreCase);
-                baseSpecs.Remove("Rate");
-                baseSpecs.Remove("Description");
-                baseSpecs.Remove("GS");
+                foreach (var metaKey in new[] { "Rate", "Rate_Excl_Tax", "Rate_Incl_Tax", "Unit", "Description", "GS", "Source", "Tax Basis" })
+                {
+                    baseSpecs.Remove(metaKey);
+                }
                 // Specs except Company
                 var compareSpecs = new Dictionary<string, string>(baseSpecs, StringComparer.OrdinalIgnoreCase);
-                // Remove Company key using case-insensitive search
                 var companyKey = compareSpecs.Keys.FirstOrDefault(k => string.Equals(k, "Company", StringComparison.OrdinalIgnoreCase));
                 if (companyKey != null) compareSpecs.Remove(companyKey);
 
                 var alternatives = new List<string>();
                 using (var cmd = conn.CreateCommand())
                 {
-                    cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item";
+                    cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item COLLATE NOCASE";
                     cmd.Parameters.AddWithValue("$item", itemName);
                     using var rdr = cmd.ExecuteReader();
                     var cols = new List<string>();
@@ -177,17 +263,14 @@ namespace Sayanho.Core.Logic
                     while (rdr.Read())
                     {
                         string company = string.Empty;
-                        // Check if Company column exists before accessing it
                         if (cols.Contains("Company", StringComparer.OrdinalIgnoreCase))
                         {
                             company = rdr["Company"]?.ToString() ?? string.Empty;
                         }
-                        
-                        // Build current row specs subset
+
                         bool match = true;
                         foreach (var kv in compareSpecs)
                         {
-                            // Check if column exists before accessing it
                             if (cols.Contains(kv.Key, StringComparer.OrdinalIgnoreCase))
                             {
                                 var val = rdr[kv.Key]?.ToString() ?? string.Empty;
@@ -195,18 +278,16 @@ namespace Sayanho.Core.Logic
                             }
                             else
                             {
-                                // If column doesn't exist, treat as no match
                                 match = false;
                                 break;
                             }
                         }
-                        if (match)
+                        if (match && !string.IsNullOrEmpty(company))
                         {
-                            if (!string.IsNullOrEmpty(company)) alternatives.Add(company);
+                            alternatives.Add(company);
                         }
                     }
                 }
-                // Remove the current company and deduplicate
                 var distinct = new List<string>();
                 foreach (var c in alternatives)
                     if (!distinct.Contains(c, StringComparer.OrdinalIgnoreCase)) distinct.Add(c);
@@ -215,6 +296,95 @@ namespace Sayanho.Core.Logic
             }
 
             return (list, alt1, alt2);
+        }
+
+        private static (string CanonicalRateCol, string? ExclCol, string? InclCol, int FirstMetaOrRateIdx) ResolveRateColumnInfo(List<string> keys, string taxParityMode)
+        {
+            bool useExclusive = string.Equals(taxParityMode, "Dept_TaxExclusive", StringComparison.OrdinalIgnoreCase);
+
+            int idxTaxBasis = keys.FindIndex(k => string.Equals(k, "Tax Basis", StringComparison.OrdinalIgnoreCase));
+            int idxExcl = keys.FindIndex(k => string.Equals(k, "Rate (Excl. GST+LWC)", StringComparison.OrdinalIgnoreCase));
+            int idxIncl = keys.FindIndex(k => string.Equals(k, "Rate (Incl. 18% GST+1% LWC)", StringComparison.OrdinalIgnoreCase));
+            int idxSched = keys.FindIndex(k => string.Equals(k, "Rate (Schedule)", StringComparison.OrdinalIgnoreCase));
+            int idxCpwdIncl = keys.FindIndex(k => string.Equals(k, "Rate (CPWD Incl. GST+LWC)", StringComparison.OrdinalIgnoreCase));
+            int idxPlainRate = keys.FindIndex(k => string.Equals(k, "Rate", StringComparison.OrdinalIgnoreCase));
+
+            // Mixed Sheet 36
+            if (idxSched >= 0 && idxCpwdIncl >= 0)
+            {
+                int firstIdx = idxTaxBasis >= 0 ? Math.Min(idxTaxBasis, idxSched) : idxSched;
+                return (useExclusive ? keys[idxSched] : keys[idxCpwdIncl], keys[idxSched], keys[idxCpwdIncl], firstIdx);
+            }
+
+            // Priority 2 dual-tax sheets (9, 34, 35, 37, 38, 39)
+            if (idxExcl >= 0 && idxIncl >= 0)
+            {
+                return (useExclusive ? keys[idxExcl] : keys[idxIncl], keys[idxExcl], keys[idxIncl], idxExcl);
+            }
+
+            // Priority 1 single-rate sheets
+            if (idxPlainRate >= 0)
+            {
+                return (keys[idxPlainRate], null, keys[idxPlainRate], idxPlainRate);
+            }
+
+            return (string.Empty, null, null, keys.Count);
+        }
+
+        public static List<ScheduleIndexEntry> LoadIndexCatalog()
+        {
+            var result = new List<ScheduleIndexEntry>();
+            if (!initialized) return result;
+
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT * FROM \"Index\"";
+            using var reader = cmd.ExecuteReader();
+            var cols = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
+
+            while (reader.Read())
+            {
+                result.Add(new ScheduleIndexEntry
+                {
+                    Item = cols.Contains("Item") ? reader["Item"]?.ToString() ?? string.Empty : string.Empty,
+                    Sheet = cols.Contains("Sheet") ? reader["Sheet"]?.ToString() ?? string.Empty : string.Empty,
+                    Chapter = cols.Contains("Chapter") ? reader["Chapter"]?.ToString() ?? string.Empty : string.Empty,
+                    PriorityTaxBasis = cols.Contains("PriorityTaxBasis") ? reader["PriorityTaxBasis"]?.ToString() ?? string.Empty : string.Empty,
+                    Source = cols.Contains("Source") ? reader["Source"]?.ToString() ?? string.Empty : string.Empty
+                });
+            }
+
+            return result;
+        }
+
+        public static List<Dictionary<string, string>> LoadCpwdSettingsDar()
+        {
+            var result = new List<Dictionary<string, string>>();
+            if (!initialized) return result;
+
+            try
+            {
+                using var conn = OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT * FROM \"CPWD_Settings_DAR\"";
+                using var reader = cmd.ExecuteReader();
+                var cols = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
+                while (reader.Read())
+                {
+                    var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var col in cols)
+                    {
+                        row[col] = reader[col]?.ToString() ?? string.Empty;
+                    }
+                    result.Add(row);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Warning: Could not load CPWD_Settings_DAR: {ex.Message}");
+            }
+
+            return result;
         }
 
         public static Dictionary<string, Dictionary<string, SortedDictionary<double, int>>> LoadCableCapacityTables()
@@ -265,13 +435,16 @@ namespace Sayanho.Core.Logic
                     if (colName.Contains("Size", StringComparison.OrdinalIgnoreCase))
                         sizeColIdx = i;
                     else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
-                             colName.Contains("Single Core", StringComparison.OrdinalIgnoreCase))
+                             (colName.Contains("Single Core", StringComparison.OrdinalIgnoreCase) ||
+                              colName.Contains("1C", StringComparison.OrdinalIgnoreCase)))
                         singleCoreColIdx = i;
                     else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
-                             colName.Contains("Twin Core", StringComparison.OrdinalIgnoreCase))
+                             (colName.Contains("Twin Core", StringComparison.OrdinalIgnoreCase) ||
+                              colName.Contains("2C", StringComparison.OrdinalIgnoreCase)))
                         twinCoreColIdx = i;
                     else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
                              (colName.Contains("3/3.5/4 Core", StringComparison.OrdinalIgnoreCase) || 
+                              colName.Contains("3/3.5/4C", StringComparison.OrdinalIgnoreCase) ||
                               colName.Contains("3 Core", StringComparison.OrdinalIgnoreCase)))
                         threeFourCoreColIdx = i;
                 }

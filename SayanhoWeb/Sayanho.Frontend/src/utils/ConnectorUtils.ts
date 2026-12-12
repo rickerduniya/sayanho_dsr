@@ -1,5 +1,6 @@
 import { CanvasItem, Connector } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
+import { isEarthingConnector, isNeutralEarthPort } from './PhaseCompatibility';
 
 // Types corresponding to C# structures
 export interface Point {
@@ -48,7 +49,498 @@ const PARALLEL_LINE_THRESHOLD = 8;
 const BUS_OFFSET = 30; // Fixed offset from source item for horizontal bus line
 const STAGGER_SPACING = 25; // Gap between staggered bus lines to prevent overlap (increased from 15)
 
+/**
+ * Formats a concise human-readable connector specification label for display on the
+ * SLD canvas and auto-arrange layout.
+ *
+ * - Normal LT cables omit "1.1 kV LT" noise and always preserve Core & Size (sq.mm.).
+ * - HV cables preserve their HV voltage grade (e.g. 11 kV / 33 kV) plus Core & Size.
+ * - Earthing conductors display strip/wire size & conductor material (plus Sys/Body tag).
+ */
+export const formatConnectorSpecText = (connector: Connector): string | undefined => {
+    const replacements: Record<string, string> = {
+        "Copper": "Cu",
+        "Cu": "Cu",
+        "Aluminum": "Al",
+        "Aluminium": "Al",
+        "Al": "Al",
+        "Armoured": "Ar",
+        "Armored": "Ar",
+        "Un-armoured": "Un-Ar",
+        "Un-armored": "Un-Ar"
+    };
+
+    const normalizeToken = (val: string): string => {
+        const trimmed = val.trim();
+        return replacements[trimmed] || trimmed;
+    };
+
+    const isLowVoltageNoise = (val: string): boolean => {
+        const v = val.trim().toLowerCase();
+        return v === '1.1 kv lt' || v === '1.1 kv' || v === '1.1kv lt' || v === 'lt' || v === '1100v';
+    };
+
+    const isEarthConn = isEarthingConnector(connector);
+
+    if (
+        !isEarthConn &&
+        (connector.sourceItem?.name === "Point Switch Board" ||
+            connector.targetItem?.name === "Point Switch Board" ||
+            connector.sourceItem?.name === "Avg. 5A Switch Board" ||
+            connector.targetItem?.name === "Avg. 5A Switch Board")
+    ) {
+        return "  3 x 1.5 Sq.Mm. Cu Wire ";
+    }
+
+    const props = connector.properties;
+    if (!props || Object.keys(props).length === 0) {
+        return isEarthConn ? "25x5 mm GI Strip, Earth" : undefined;
+    }
+
+    if (isEarthConn) {
+        const getCI = (candidates: string[]): string => {
+            for (const c of candidates) {
+                for (const [k, v] of Object.entries(props)) {
+                    if (k.trim().toLowerCase() === c.toLowerCase() && String(v || '').trim()) {
+                        return String(v).trim();
+                    }
+                }
+            }
+            return '';
+        };
+
+        const sizeSpec = getCI(['Size / Spec', 'Size', 'Type / Spec', 'Item', 'Spec']);
+        const material = normalizeToken(getCI(['Conductor Material', 'Conductor', 'Material']));
+        const parts: string[] = [];
+        if (sizeSpec) {
+            parts.push(sizeSpec);
+            if (material && !sizeSpec.toLowerCase().includes(material.toLowerCase()) &&
+                !sizeSpec.toLowerCase().includes('copper') && !sizeSpec.toLowerCase().includes('gi')) {
+                parts.push(material);
+            }
+        } else {
+            Object.entries(props).forEach(([k, v]) => {
+                const kl = k.toLowerCase();
+                if (['dsr', 'rate', 'unit', 'gs', 'source', 'length', 'description', 'company', 'make'].some(s => kl.includes(s))) return;
+                const tv = String(v || '').trim();
+                if (tv && !isLowVoltageNoise(tv)) parts.push(normalizeToken(tv));
+            });
+        }
+        const isNeutral =
+            isNeutralEarthPort(connector.sourcePointKey) ||
+            isNeutralEarthPort(connector.targetPointKey);
+        const suffix = isNeutral ? 'Sys Earth' : 'Earth';
+        const summary = parts.slice(0, 2).join(', ');
+        return summary ? `${summary}, ${suffix}` : suffix;
+    }
+
+    if (connector.materialType === "Wiring") {
+        const values = Object.values(props)
+            .map(v => String(v ?? '').trim())
+            .filter(v => v.length > 0 && !isLowVoltageNoise(v));
+        const specText = values.slice(0, 3).map(normalizeToken).join(",") + ", Wire";
+        return specText.replace(/core/gi, "C");
+    }
+
+    // Cable: always surface Size & Core cleanly and suppress "1.1 kV LT"
+    const entries = Object.entries(props);
+    const getByKey = (key: string): string | undefined => {
+        const hit = entries.find(([k]) => k.trim().toLowerCase() === key.toLowerCase());
+        return hit ? String(hit[1] ?? '').trim() : undefined;
+    };
+
+    const conductor = getByKey('Conductor');
+    const armoured = getByKey('Armoured');
+    const voltageGrade = getByKey('Voltage Grade') || getByKey('Voltage');
+    const core = getByKey('Core');
+    const size = getByKey('Size');
+
+    const ordered: string[] = [];
+    if (conductor) ordered.push(normalizeToken(conductor));
+    if (armoured) ordered.push(normalizeToken(armoured));
+    if (voltageGrade && !isLowVoltageNoise(voltageGrade) && /(3\.3|6\.6|11|22|33|66|hv|ht)/i.test(voltageGrade)) {
+        ordered.push(voltageGrade.trim());
+    }
+    if (core) ordered.push(core.replace(/core/gi, "C").trim());
+    if (size) ordered.push(size.trim());
+
+    let displayValues = ordered;
+    if (displayValues.length === 0 || (!core && !size)) {
+        const fallback = entries
+            .filter(([k, v]) => {
+                const kl = k.trim().toLowerCase();
+                const sv = String(v ?? '').trim();
+                if (!sv || isLowVoltageNoise(sv)) return false;
+                if (['company', 'make', 'rate', 'unit', 'gs', 'source', 'description', 'length'].includes(kl)) return false;
+                return true;
+            })
+            .map(([, v]) => normalizeToken(String(v)).replace(/core/gi, "C"));
+        displayValues = fallback.slice(0, 4);
+    }
+
+    if (displayValues.length === 0) return undefined;
+    return (displayValues.join(",") + ", Cable").replace(/core/gi, "C");
+};
+
 export class ConnectorUtils {
+
+    /**
+     * Checks whether a single orthogonal segment (p1 -> p2) intersects any inflated box.
+     */
+    private static doesSegmentHitBox(p1: Point, p2: Point, rect: Rectangle): boolean {
+        const minX = Math.min(p1.x, p2.x);
+        const maxX = Math.max(p1.x, p2.x);
+        const minY = Math.min(p1.y, p2.y);
+        const maxY = Math.max(p1.y, p2.y);
+
+        if (Math.abs(p1.y - p2.y) < 0.5) {
+            // Horizontal segment
+            return p1.y > rect.y && p1.y < rect.y + rect.height &&
+                maxX > rect.x && minX < rect.x + rect.width;
+        }
+        if (Math.abs(p1.x - p2.x) < 0.5) {
+            // Vertical segment
+            return p1.x > rect.x && p1.x < rect.x + rect.width &&
+                maxY > rect.y && minY < rect.y + rect.height;
+        }
+        // Diagonal segment fallback: AABB check
+        return maxX > rect.x && minX < rect.x + rect.width &&
+            maxY > rect.y && minY < rect.y + rect.height;
+    }
+
+    /**
+     * Validates that an orthogonal earthing polyline never cuts through ANY non-endpoint
+     * item box AND never folds intermediate segments back through sourceItem / targetItem.
+     */
+    private static isEarthingPathClear(
+        points: Point[],
+        sourceItem: CanvasItem,
+        targetItem: CanvasItem,
+        obstacleRects: Rectangle[]
+    ): boolean {
+        if (points.length < 2) return false;
+        const srcRect: Rectangle = {
+            x: sourceItem.position.x + 1,
+            y: sourceItem.position.y + 1,
+            width: Math.max(1, sourceItem.size.width - 2),
+            height: Math.max(1, sourceItem.size.height - 2),
+            left: sourceItem.position.x + 1,
+            right: sourceItem.position.x + Math.max(2, sourceItem.size.width - 1),
+            top: sourceItem.position.y + 1,
+            bottom: sourceItem.position.y + Math.max(2, sourceItem.size.height - 1)
+        };
+        const dstRect: Rectangle = {
+            x: targetItem.position.x + 1,
+            y: targetItem.position.y + 1,
+            width: Math.max(1, targetItem.size.width - 2),
+            height: Math.max(1, targetItem.size.height - 2),
+            left: targetItem.position.x + 1,
+            right: targetItem.position.x + Math.max(2, targetItem.size.width - 1),
+            top: targetItem.position.y + 1,
+            bottom: targetItem.position.y + Math.max(2, targetItem.size.height - 1)
+        };
+
+        for (let i = 0; i < points.length - 1; i++) {
+            const p1 = points[i];
+            const p2 = points[i + 1];
+            for (const rect of obstacleRects) {
+                if (this.doesSegmentHitBox(p1, p2, rect)) return false;
+            }
+            // Intermediate segments must not cut through sourceItem or targetItem bodies
+            if (i > 0 && this.doesSegmentHitBox(p1, p2, srcRect)) return false;
+            if (i < points.length - 2 && this.doesSegmentHitBox(p1, p2, dstRect)) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Computes outer exit/entry anchor strictly outside a terminal's side.
+     */
+    private static getEarthingSideOffsetPoint(item: CanvasItem, original: Point, dist: number): Point {
+        const side = this.determinePointSide(item, original);
+        switch (side) {
+            case 'left': return { x: item.position.x - dist, y: original.y };
+            case 'right': return { x: item.position.x + item.size.width + dist, y: original.y };
+            case 'top': return { x: original.x, y: item.position.y - dist };
+            case 'bottom': return { x: original.x, y: item.position.y + item.size.height + dist };
+            default: return { x: original.x, y: original.y + dist };
+        }
+    }
+
+    /**
+     * Dedicated Perimeter-Corridor Router for all Earthing connections:
+     * 1. Tries direct/clean obstacle-free L or Z paths that respect terminal exit/entry sides
+     *    (e.g., TX.earth_neutral -> Right-Corridor Pit, Earth Busbar -> Body Pit).
+     * 2. Otherwise routes via staggered outer Left/Right Gutters (`bandLeft - lane`, `bandRight + lane`)
+     *    and non-crossing staggered horizontal approach tracks (`targetTop - track`), adding CAD jumpers
+     *    only where orthogonal lines actually cross.
+     */
+    private static calculateEarthingPath(
+        connector: Connector,
+        originalStart: Point,
+        originalEnd: Point,
+        canvasItems: CanvasItem[],
+        existingPaths: Point[][],
+        scale: number,
+        allConnectors?: Connector[]
+    ): { points: Point[], specText?: ConnectionPath } {
+        const sourceItem = connector.sourceItem;
+        const targetItem = connector.targetItem;
+        const sourceSide = this.determinePointSide(sourceItem, originalStart);
+        const targetSide = this.determinePointSide(targetItem, originalEnd);
+        const pad = 12 * scale;
+
+        const obstacleItems = canvasItems.filter(
+            it => it.uniqueID !== sourceItem.uniqueID &&
+                  it.uniqueID !== targetItem.uniqueID &&
+                  it.name !== 'Text'
+        );
+        const obstacleRects: Rectangle[] = obstacleItems.map(it => {
+            const left = it.position.x - pad;
+            const top = it.position.y - pad;
+            const width = it.size.width + pad * 2;
+            const height = it.size.height + pad * 2;
+            return {
+                x: left,
+                y: top,
+                width,
+                height,
+                left,
+                right: left + width,
+                top,
+                bottom: top + height
+            };
+        });
+
+        const cleanCollinear = (pts: Point[]): Point[] => {
+            const out: Point[] = [];
+            for (const p of pts) {
+                const prev = out[out.length - 1];
+                if (prev && Math.abs(prev.x - p.x) < 0.5 && Math.abs(prev.y - p.y) < 0.5) continue;
+                out.push(p);
+                while (out.length >= 3) {
+                    const a = out[out.length - 3];
+                    const b = out[out.length - 2];
+                    const c = out[out.length - 1];
+                    const sameX = Math.abs(a.x - b.x) < 0.5 && Math.abs(b.x - c.x) < 0.5;
+                    const sameY = Math.abs(a.y - b.y) < 0.5 && Math.abs(b.y - c.y) < 0.5;
+                    if (sameX || sameY) {
+                        out.splice(out.length - 2, 1);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            return out;
+        };
+
+        const srcStub = this.getEarthingSideOffsetPoint(sourceItem, originalStart, 20);
+        const dstStub = this.getEarthingSideOffsetPoint(targetItem, originalEnd, 20);
+
+        // Identify sibling earthing wires sharing this side / target so multi-drop trunks
+        // (e.g. VCB, TX, HTPN DB, SPN DB -> Earth Busbar) stay uniformly aligned in one outer gutter
+        const allEarthing = (allConnectors && allConnectors.length > 0 ? allConnectors : [connector])
+            .filter(c => isEarthingConnector(c) && c.sourceItem && c.targetItem)
+            .map(c => {
+                const sItem = canvasItems.find(ci => ci.uniqueID === c.sourceItem.uniqueID) || c.sourceItem;
+                const tItem = canvasItems.find(ci => ci.uniqueID === c.targetItem.uniqueID) || c.targetItem;
+                const sp = sItem.connectionPoints?.[c.sourcePointKey] ?? { x: sItem.size.width / 2, y: sItem.size.height / 2 };
+                const tp = tItem.connectionPoints?.[c.targetPointKey] ?? { x: tItem.size.width / 2, y: tItem.size.height / 2 };
+                const sAbs = { x: sItem.position.x + sp.x, y: sItem.position.y + sp.y };
+                const tAbs = { x: tItem.position.x + tp.x, y: tItem.position.y + tp.y };
+                const sSide = this.determinePointSide(sItem, sAbs);
+                const gutterSide: 'left' | 'right' = sSide === 'right'
+                    ? 'right'
+                    : (sSide === 'left' ? 'left' : (tAbs.x >= sAbs.x ? 'right' : 'left'));
+                return {
+                    key: `${c.sourceItem.uniqueID}|${c.sourcePointKey}|${c.targetItem.uniqueID}|${c.targetPointKey}`,
+                    c,
+                    sItem,
+                    tItem,
+                    sAbs,
+                    tAbs,
+                    gutterSide
+                };
+            });
+
+        const currentKey = `${sourceItem.uniqueID}|${connector.sourcePointKey}|${targetItem.uniqueID}|${connector.targetPointKey}`;
+        const preferredSide: 'left' | 'right' = sourceSide === 'right'
+            ? 'right'
+            : (sourceSide === 'left' ? 'left' : (originalEnd.x >= originalStart.x ? 'right' : 'left'));
+
+        const sameSideGroup = allEarthing.filter(e => e.gutterSide === preferredSide);
+        const sameTargetGroup = sameSideGroup.filter(e => e.tItem.uniqueID === targetItem.uniqueID);
+        const useBundledGutterTrunk =
+            sameTargetGroup.length > 1 && (sourceSide === 'left' || sourceSide === 'right');
+
+        // Candidate 1: Straight aligned line or clean L / Z inside free open space (skip for bundled side-port trunks)
+        if (!useBundledGutterTrunk) {
+            const directCandidates: Point[][] = [];
+            if (Math.abs(originalStart.x - originalEnd.x) < 3 && (sourceSide === 'bottom' || sourceSide === 'top') && (targetSide === 'top' || targetSide === 'bottom')) {
+                directCandidates.push([originalStart, { x: originalStart.x, y: originalEnd.y }]);
+            }
+            if (Math.abs(originalStart.y - originalEnd.y) < 3 && (sourceSide === 'left' || sourceSide === 'right') && (targetSide === 'left' || targetSide === 'right')) {
+                directCandidates.push([originalStart, originalEnd]);
+            }
+
+            // L-shape: horizontal out from left/right source directly to vertical entry above/below target
+            if ((sourceSide === 'left' || sourceSide === 'right') && (targetSide === 'top' || targetSide === 'bottom')) {
+                const goesOut = sourceSide === 'right' ? originalEnd.x >= srcStub.x : originalEnd.x <= srcStub.x;
+                const approachesCorrectSide = targetSide === 'top' ? originalStart.y <= dstStub.y : originalStart.y >= dstStub.y;
+                if (goesOut && approachesCorrectSide) {
+                    directCandidates.push([originalStart, { x: originalEnd.x, y: originalStart.y }, originalEnd]);
+                }
+            }
+
+            // Z-shape between vertical ports (e.g., Earth Busbar earth_out1 -> Earthing pit in)
+            if ((sourceSide === 'bottom' || sourceSide === 'top') && (targetSide === 'top' || targetSide === 'bottom')) {
+                const midY = (srcStub.y + dstStub.y) / 2;
+                directCandidates.push([
+                    originalStart,
+                    { x: originalStart.x, y: midY },
+                    { x: originalEnd.x, y: midY },
+                    originalEnd
+                ]);
+            }
+
+            // Stubbed L/Z via srcStub & dstStub (never crosses source/target boxes)
+            if (Math.abs(srcStub.x - dstStub.x) < 3 || Math.abs(srcStub.y - dstStub.y) < 3) {
+                directCandidates.push([originalStart, srcStub, dstStub, originalEnd]);
+            } else {
+                const midY = (srcStub.y + dstStub.y) / 2;
+                directCandidates.push([
+                    originalStart,
+                    srcStub,
+                    { x: srcStub.x, y: midY },
+                    { x: dstStub.x, y: midY },
+                    dstStub,
+                    originalEnd
+                ]);
+                directCandidates.push([
+                    originalStart,
+                    srcStub,
+                    { x: dstStub.x, y: srcStub.y },
+                    dstStub,
+                    originalEnd
+                ]);
+            }
+
+            for (const rawCand of directCandidates) {
+                const cand = cleanCollinear(rawCand);
+                if (this.isEarthingPathClear(cand, sourceItem, targetItem, obstacleRects)) {
+                    const finalPoints = this.addJumperIndicationsToPath(cand, existingPaths, scale);
+                    const specText = this.getSpecTextAndPosition(connector, finalPoints, scale, canvasItems, existingPaths);
+                    return { points: finalPoints, specText };
+                }
+            }
+        }
+
+        // Step 2: Perimeter-Corridor Routing (Left Gutter or Right Gutter)
+        // Sort by source Y ascending (topmost sources take outermost gutter tracks)
+        const trunkGroup = useBundledGutterTrunk ? sameTargetGroup : sameSideGroup;
+        trunkGroup.sort((a, b) => a.sAbs.y - b.sAbs.y || a.tAbs.x - b.tAbs.x || a.key.localeCompare(b.key));
+        const laneIdx = Math.max(0, trunkGroup.findIndex(e => e.key === currentKey));
+        const laneTotal = Math.max(1, trunkGroup.length);
+        const outerRank = laneTotal - 1 - laneIdx;
+
+        // Horizontal approach track order into shared target (e.g. Earth Busbar top taps)
+        sameTargetGroup.sort((a, b) =>
+            preferredSide === 'left'
+                ? a.tAbs.x - b.tAbs.x || a.sAbs.y - b.sAbs.y
+                : b.tAbs.x - a.tAbs.x || a.sAbs.y - b.sAbs.y
+        );
+        const targetTrackIdx = Math.max(0, sameTargetGroup.findIndex(e => e.key === currentKey));
+
+        // Compute outer corridor envelope across the full span of the trunk so every member aligns uniformly
+        const spanTop = (useBundledGutterTrunk
+            ? Math.min(...trunkGroup.map(g => Math.min(g.sItem.position.y, g.tItem.position.y)))
+            : Math.min(sourceItem.position.y, targetItem.position.y)) - 20;
+        const spanBottom = (useBundledGutterTrunk
+            ? Math.max(...trunkGroup.map(g => Math.max(g.sItem.position.y + g.sItem.size.height, g.tItem.position.y + g.tItem.size.height)))
+            : Math.max(sourceItem.position.y + sourceItem.size.height, targetItem.position.y + targetItem.size.height)) + 20;
+        const relevantBoxes = canvasItems.filter(it =>
+            it.name !== 'Text' &&
+            it.position.y + it.size.height >= spanTop &&
+            it.position.y <= spanBottom
+        );
+
+        const minBandX = Math.min(sourceItem.position.x, targetItem.position.x, ...relevantBoxes.map(b => b.position.x));
+        const maxBandX = Math.max(sourceItem.position.x + sourceItem.size.width, targetItem.position.x + targetItem.size.width, ...relevantBoxes.map(b => b.position.x + b.size.width));
+
+        const laneStep = 22;
+        const tryOrder: ('left' | 'right')[] = preferredSide === 'left' ? ['left', 'right'] : ['right', 'left'];
+
+        for (const side of tryOrder) {
+            const baseGutterX = side === 'left'
+                ? minBandX - (28 + outerRank * laneStep)
+                : maxBandX + (28 + outerRank * laneStep);
+
+            // Base approach Y outside target's entry edge
+            let baseApproachY = originalEnd.y;
+            if (targetSide === 'top') {
+                baseApproachY = targetItem.position.y - (24 + targetTrackIdx * laneStep);
+            } else if (targetSide === 'bottom') {
+                baseApproachY = targetItem.position.y + targetItem.size.height + (24 + targetTrackIdx * laneStep);
+            }
+
+            // Try small horizontal/vertical nudges if an obstacle happens to cross baseGutterX or baseApproachY
+            const gutterShifts = [0, -18, 18, -36, 36, -60, 60];
+            const approachShifts = targetSide === 'top' || targetSide === 'bottom'
+                ? [0, -16, -32, 16, -48, -72, 32]
+                : [0];
+
+            for (const gShift of gutterShifts) {
+                const gutterX = side === 'left'
+                    ? Math.min(baseGutterX + gShift, minBandX - 18)
+                    : Math.max(baseGutterX + gShift, maxBandX + 18);
+
+                for (const aShift of approachShifts) {
+                    const approachY = baseApproachY + aShift;
+                    const candidateRaw: Point[] = (targetSide === 'left' || targetSide === 'right')
+                        ? [
+                            originalStart,
+                            ...(sourceSide === 'bottom' || sourceSide === 'top' ? [srcStub] : []),
+                            { x: gutterX, y: (sourceSide === 'bottom' || sourceSide === 'top') ? srcStub.y : originalStart.y },
+                            { x: gutterX, y: dstStub.y },
+                            dstStub,
+                            originalEnd
+                        ]
+                        : [
+                            originalStart,
+                            ...(sourceSide === 'bottom' || sourceSide === 'top' ? [srcStub] : []),
+                            { x: gutterX, y: (sourceSide === 'bottom' || sourceSide === 'top') ? srcStub.y : originalStart.y },
+                            { x: gutterX, y: approachY },
+                            { x: originalEnd.x, y: approachY },
+                            originalEnd
+                        ];
+
+                    const candidate = cleanCollinear(candidateRaw);
+                    if (this.isEarthingPathClear(candidate, sourceItem, targetItem, obstacleRects)) {
+                        const finalPoints = this.addJumperIndicationsToPath(candidate, existingPaths, scale);
+                        const specText = this.getSpecTextAndPosition(connector, finalPoints, scale, canvasItems, existingPaths);
+                        return { points: finalPoints, specText };
+                    }
+                }
+            }
+        }
+
+        // Guaranteed clear fallback: step outside entire sheet left/right edge
+        const sheetMinX = Math.min(...canvasItems.filter(it => it.name !== 'Text').map(it => it.position.x), originalStart.x, originalEnd.x);
+        const fallbackGutterX = sheetMinX - (36 + outerRank * laneStep);
+        const fallbackApproachY = targetSide === 'top'
+            ? targetItem.position.y - (22 + targetTrackIdx * laneStep)
+            : (targetSide === 'bottom' ? targetItem.position.y + targetItem.size.height + (22 + targetTrackIdx * laneStep) : dstStub.y);
+        const fallbackPts = cleanCollinear([
+            originalStart,
+            { x: fallbackGutterX, y: originalStart.y },
+            { x: fallbackGutterX, y: fallbackApproachY },
+            { x: originalEnd.x, y: fallbackApproachY },
+            originalEnd
+        ]);
+        const finalPoints = this.addJumperIndicationsToPath(fallbackPts, existingPaths, scale);
+        const specText = this.getSpecTextAndPosition(connector, finalPoints, scale, canvasItems, existingPaths);
+        return { points: finalPoints, specText };
+    }
 
     static calculateConnectorPath(
         connector: Connector,
@@ -78,6 +570,19 @@ export class ConnectorUtils {
 
         let finalPoints: Point[] = [];
         let specText: ConnectionPath | undefined;
+
+        // Dedicated clean perimeter-corridor routing for all earthing conductors
+        if (isEarthingConnector(connector)) {
+            return this.calculateEarthingPath(
+                connector,
+                originalStart,
+                originalEnd,
+                canvasItems,
+                existingPaths,
+                scale,
+                allConnectors
+            );
+        }
 
         // Step 1: Check for direct horizontal/vertical connection
         if (this.canConnectDirectly(startPoint, endPoint, canvasItems, scale)) {
@@ -144,6 +649,13 @@ export class ConnectorUtils {
         currentConnector?: Connector,
         allConnectors?: Connector[]
     ): Point[] | null {
+        // Side-mounted terminals (e.g. earth_left / earth_right / earth_neutral) exit
+        // horizontally rather than dropping onto a bottom-port bus corridor.
+        const startSide = this.determinePointSide(sourceItem, originalStart);
+        if (startSide === 'left' || startSide === 'right') {
+            return null;
+        }
+
         // Determine the direction of connection
         const isDownward = startPoint.y < endPoint.y;  // Source is above target
         const isUpward = startPoint.y > endPoint.y;    // Source is below target
@@ -1048,25 +1560,8 @@ export class ConnectorUtils {
     ): ConnectionPath | undefined {
         if (!path || path.length < 2) return undefined;
 
-        let specText = "";
-        const replacements: Record<string, string> = {
-            "Copper": "Cu", "Aluminum": "Al", "Aluminium": "Al",
-            "Armoured": "Ar", "Armored": "Ar", "Un-armoured": "Un-Ar", "Un-armored": "Un-Ar"
-        };
-
-        if (connector.sourceItem.name === "Point Switch Board" || connector.targetItem.name === "Point Switch Board" ||
-            connector.sourceItem.name === "Avg. 5A Switch Board" || connector.targetItem.name === "Avg. 5A Switch Board") {
-            specText = "  3 x 1.5 Sq.Mm. Cu Wire ";
-        } else if (connector.properties && Object.keys(connector.properties).length > 0) {
-            const values = Object.values(connector.properties);
-            const limit = connector.materialType === "Wiring" ? 3 : 4;
-            const displayValues = values.slice(0, limit).map(v => {
-                const trimmed = v.trim();
-                return replacements[trimmed] || trimmed;
-            });
-            specText = displayValues.join(",") + (connector.materialType === "Wiring" ? ", Wire" : ", Cable");
-            specText = specText.replace(/core/gi, "C");
-        } else {
+        const specText = formatConnectorSpecText(connector);
+        if (!specText) {
             return undefined;
         }
 

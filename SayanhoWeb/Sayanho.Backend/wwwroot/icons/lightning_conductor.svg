@@ -1,0 +1,10 @@
+<svg width="80" height="100" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100">
+  <rect x="6" y="10" width="68" height="80" fill="none" stroke="black" stroke-width="1.5" stroke-dasharray="4,2"/>
+  <line x1="40" y1="0" x2="40" y2="10" stroke="black" stroke-width="2.5"/>
+  <polygon points="40,14 35,34 45,34" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="22" y1="34" x2="58" y2="34" stroke="black" stroke-width="2.5"/>
+  <polyline points="42,38 33,54 45,54 36,72" fill="none" stroke="black" stroke-width="2.5"/>
+  <line x1="40" y1="72" x2="40" y2="100" stroke="black" stroke-width="2.5"/>
+  <text x="11" y="24" font-family="Arial" font-size="9.5" font-weight="bold" fill="black">LPS</text>
+  <text id="Rating" x="40" y="86" text-anchor="middle" font-family="Arial" font-size="8.5" fill="black">Finial</text>
+</svg>

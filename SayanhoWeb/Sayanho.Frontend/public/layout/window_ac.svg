@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="48" viewBox="0 0 72 48">
+  <rect x="3" y="3" width="66" height="42" fill="#fff" stroke="#000" stroke-width="2.5"/>
+  <line x1="3" y1="22" x2="69" y2="22" stroke="#000" stroke-width="2"/>
+  <text x="36" y="16" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" font-weight="bold" fill="#000">WAC</text>
+  <line x1="12" y1="30" x2="60" y2="30" stroke="#000" stroke-width="1.8"/>
+  <line x1="12" y1="36" x2="60" y2="36" stroke="#000" stroke-width="1.8"/>
+</svg>

@@ -89,6 +89,8 @@
 
 import { CanvasItem, Connector } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
+import { formatConnectorSpecText } from './ConnectorUtils';
+import { isEarthingConnector, isEarthingItem, isNeutralEarthPort } from './PhaseCompatibility';
 
 // ============================================================================
 // Types
@@ -317,24 +319,12 @@ const SWITCH_BOARD_NAMES = new Set(['Point Switch Board', 'Avg. 5A Switch Board'
  * ConnectorUtils.getSpecTextAndPosition), or null when nothing renders.
  */
 function specTextFor(conn: Connector, srcName: string, tgtName: string): string | null {
-    if (SWITCH_BOARD_NAMES.has(srcName) || SWITCH_BOARD_NAMES.has(tgtName)) {
-        return '  3 x 1.5 Sq.Mm. Cu Wire ';
-    }
-    const props = conn.properties;
-    if (props && Object.keys(props).length > 0) {
-        const replacements: Record<string, string> = {
-            Copper: 'Cu', Aluminum: 'Al', Aluminium: 'Al',
-            Armoured: 'Ar', Armored: 'Ar', 'Un-armoured': 'Un-Ar', 'Un-armored': 'Un-Ar'
-        };
-        const limit = conn.materialType === 'Wiring' ? 3 : 4;
-        const display = Object.values(props).slice(0, limit).map(v => {
-            const trimmed = (v ?? '').trim();
-            return replacements[trimmed] ?? trimmed;
-        });
-        const text = display.join(',') + (conn.materialType === 'Wiring' ? ', Wire' : ', Cable');
-        return text.replace(/core/gi, 'C');
-    }
-    return null;
+    const normalized: Connector = {
+        ...conn,
+        sourceItem: conn.sourceItem?.name ? conn.sourceItem : ({ ...(conn.sourceItem || {}), name: srcName } as CanvasItem),
+        targetItem: conn.targetItem?.name ? conn.targetItem : ({ ...(conn.targetItem || {}), name: tgtName } as CanvasItem),
+    };
+    return formatConnectorSpecText(normalized) ?? null;
 }
 
 // NOTE: current-value labels ("R - 8.70 A", 3-phase stacks) are intentionally
@@ -1222,6 +1212,231 @@ function layoutComponent(
 // Main entry
 // ============================================================================
 
+const isPureEarthingItem = (item: CanvasItem, powerNodeIds: Set<string>): boolean => {
+    if (isEarthingItem(item)) return true;
+    if (item.name === 'Lightning Conductor' && !powerNodeIds.has(item.uniqueID)) return true;
+    return false;
+};
+
+/**
+ * Pass 2 of Dual-Channel AutoArrange:
+ * Places Earth Busbars, System Neutral Earthing pits (Right Outer Corridor),
+ * Body Earthing pits (aligned under Earth Busbar or Left Outer Corridor),
+ * and standalone Lightning Conductors cleanly outside the Power Bounding Box
+ * so the electrical power spine stays dead-straight and centered.
+ */
+const layoutEarthingNetwork = (
+    items: CanvasItem[],
+    itemsById: Map<string, CanvasItem>,
+    powerEdges: Edge[],
+    earthingEdges: Edge[],
+    finalPos: Map<string, { x: number; y: number }>
+): void => {
+    const powerNodeIds = new Set<string>();
+    for (const e of powerEdges) {
+        powerNodeIds.add(e.from);
+        powerNodeIds.add(e.to);
+    }
+
+    const earthingNodes = items.filter(it => isPureEarthingItem(it, powerNodeIds));
+    if (earthingNodes.length === 0) return;
+
+    const earthingNodeIds = new Set(earthingNodes.map(it => it.uniqueID));
+    const powerItems = items.filter(it => !earthingNodeIds.has(it.uniqueID) && it.name !== 'Text');
+
+    const getEffectivePos = (it: CanvasItem): { x: number; y: number } => {
+        if (it.locked) return it.position;
+        return finalPos.get(it.uniqueID) ?? it.position;
+    };
+
+    // Power bounding box (include visual clearance below bottommost power item for labels)
+    let pMinX = Infinity;
+    let pMaxX = -Infinity;
+    let pMinY = Infinity;
+    let pMaxY = -Infinity;
+    for (const pit of powerItems) {
+        const pos = getEffectivePos(pit);
+        const b = renderedBox(pit);
+        pMinX = Math.min(pMinX, pos.x, pos.x + b.dx0);
+        pMaxX = Math.max(pMaxX, pos.x + getWidth(pit), pos.x + b.dx0 + b.w);
+        pMinY = Math.min(pMinY, pos.y, pos.y + b.dy0);
+        pMaxY = Math.max(pMaxY, pos.y + getHeight(pit), pos.y + b.dy0 + b.h);
+    }
+    if (!Number.isFinite(pMinX)) {
+        pMinX = 350;
+        pMaxX = 550;
+        pMinY = 120;
+        pMaxY = 420;
+    }
+
+    const powerCenterX = (pMinX + pMaxX) / 2;
+
+    // Group edges touching each earthing node
+    const edgesByNode = new Map<string, Edge[]>();
+    for (const e of earthingEdges) {
+        if (!edgesByNode.has(e.from)) edgesByNode.set(e.from, []);
+        if (!edgesByNode.has(e.to)) edgesByNode.set(e.to, []);
+        edgesByNode.get(e.from)!.push(e);
+        edgesByNode.get(e.to)!.push(e);
+    }
+
+    // 1. Place Earth Busbar(s) centered cleanly below the power spine
+    const busbars = earthingNodes.filter(it => it.name === 'Earth Busbar');
+    busbars.sort((a, b) => a.position.x - b.position.x);
+
+    const busbarGap = 90;
+    const totalBusW = busbars.reduce((s, b) => s + b.size.width, 0) + Math.max(0, busbars.length - 1) * busbarGap;
+    let curBusX = powerCenterX - totalBusW / 2;
+    let maxBusBottom = pMaxY;
+
+    for (const bus of busbars) {
+        const busEdges = edgesByNode.get(bus.uniqueID) ?? [];
+        const fanInCount = busEdges.filter(e => {
+            const otherId = e.from === bus.uniqueID ? e.to : e.from;
+            const other = itemsById.get(otherId);
+            return other && other.name !== 'Earthing';
+        }).length;
+
+        const busHeadroom = Math.max(115, 55 + fanInCount * 22);
+        const bx = Math.round(curBusX);
+        const by = Math.round(pMaxY + busHeadroom);
+        if (!bus.locked) {
+            finalPos.set(bus.uniqueID, { x: bx, y: by });
+        }
+        const effBusPos = bus.locked ? bus.position : { x: bx, y: by };
+        maxBusBottom = Math.max(maxBusBottom, effBusPos.y + bus.size.height);
+        curBusX += bus.size.width + busbarGap;
+    }
+
+    // 2. Classify and place Earthing pits
+    const earthPits = earthingNodes.filter(it => isEarthingItem(it) && it.name !== 'Earth Busbar');
+    earthPits.sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x);
+
+    let nextRightCorridorY = pMinY + 60;
+    let nextLeftCorridorY = pMaxY + 30;
+    let nextStandaloneX = pMinX;
+
+    for (const pit of earthPits) {
+        const pitEdges = edgesByNode.get(pit.uniqueID) ?? [];
+
+        // Check if fed by an Earth Busbar
+        const busEdge = pitEdges.find(e => {
+            const otherId = e.from === pit.uniqueID ? e.to : e.from;
+            return itemsById.get(otherId)?.name === 'Earth Busbar';
+        });
+
+        if (busEdge) {
+            const busId = busEdge.from === pit.uniqueID ? busEdge.to : busEdge.from;
+            const busItem = itemsById.get(busId)!;
+            const busPos = busItem.locked ? busItem.position : (finalPos.get(busId) ?? busItem.position);
+            const busPortKey = busEdge.from === busId ? busEdge.sourcePointKey : busEdge.targetPointKey;
+            const busPort = busItem.connectionPoints?.[busPortKey];
+            const pitInPort = pit.connectionPoints?.['in'] ?? { x: pit.size.width / 2, y: 0 };
+
+            // Align pit.in directly below the connected Earth Busbar lug when bottom lug (earth_out1 / earth_out2),
+            // or centered beneath the Earth Busbar otherwise
+            const alignX = (busPort && (busPortKey === 'earth_out1' || busPortKey === 'earth_out2'))
+                ? busPos.x + busPort.x - pitInPort.x
+                : busPos.x + busItem.size.width / 2 - pit.size.width / 2;
+
+            // Avoid overlapping sibling pits under same busbar
+            let px = Math.round(alignX);
+            const py = Math.round(busPos.y + busItem.size.height + 90);
+            for (const placedId of finalPos.keys()) {
+                if (placedId === pit.uniqueID) continue;
+                const other = itemsById.get(placedId);
+                const op = finalPos.get(placedId);
+                if (!other || !op || !isEarthingItem(other) || other.name === 'Earth Busbar') continue;
+                if (Math.abs(op.y - py) < pit.size.height + 20 && Math.abs(op.x - px) < pit.size.width + 40) {
+                    px = Math.round(op.x + other.size.width + 60);
+                }
+            }
+            if (!pit.locked) {
+                finalPos.set(pit.uniqueID, { x: px, y: py });
+            }
+            continue;
+        }
+
+        // Check whether edges use neutral / right ports vs left ports
+        let hasNeutralOrRight = false;
+        let hasLeft = false;
+        let anchorBottom = pMinY;
+        let anchorPortY = pMinY;
+        let anchorFound = false;
+
+        for (const e of pitEdges) {
+            const otherId = e.from === pit.uniqueID ? e.to : e.from;
+            const otherPortKey = e.from === pit.uniqueID ? e.targetPointKey : e.sourcePointKey;
+            const other = itemsById.get(otherId);
+            if (!other) continue;
+            const op = getEffectivePos(other);
+            const port = other.connectionPoints?.[otherPortKey];
+            const py = port ? op.y + port.y : op.y + other.size.height / 2;
+            anchorPortY = anchorFound ? Math.max(anchorPortY, py) : py;
+            anchorBottom = anchorFound ? Math.max(anchorBottom, op.y + other.size.height) : op.y + other.size.height;
+            anchorFound = true;
+
+            if (isNeutralEarthPort(otherPortKey) || otherPortKey.toLowerCase().includes('right')) {
+                hasNeutralOrRight = true;
+            }
+            if (otherPortKey.toLowerCase().includes('left')) {
+                hasLeft = true;
+            }
+        }
+
+        if (hasNeutralOrRight && !hasLeft) {
+            // System Neutral / Right Earthing Pit -> clean Right Outer Corridor
+            const px = Math.round(pMaxX + 120);
+            const desiredY = anchorFound ? Math.max(anchorPortY + 35, anchorBottom + 10) : nextRightCorridorY;
+            const py = Math.round(Math.max(desiredY, nextRightCorridorY));
+            nextRightCorridorY = py + pit.size.height + 70;
+            if (!pit.locked) {
+                finalPos.set(pit.uniqueID, { x: px, y: py });
+            }
+        } else if (hasLeft || pitEdges.length > 0) {
+            // Direct Body Earthing Pit (left/mixed without Earth Busbar) -> Left Outer Corridor
+            const px = Math.round(pMinX - pit.size.width - 120);
+            const desiredY = busbars.length > 0 ? Math.max(nextLeftCorridorY, pMaxY + 40) : Math.max(nextLeftCorridorY, pMaxY + 30);
+            const py = Math.round(desiredY);
+            nextLeftCorridorY = py + pit.size.height + 70;
+            if (!pit.locked) {
+                finalPos.set(pit.uniqueID, { x: px, y: py });
+            }
+        } else {
+            // Unconnected standalone Earthing Pit -> neatly below busbar/left corridor
+            const px = Math.round(busbars.length > 0 ? nextStandaloneX : pMinX - pit.size.width - 120);
+            const py = Math.round(busbars.length > 0 ? maxBusBottom + 90 : pMaxY + 30);
+            nextStandaloneX += pit.size.width + 60;
+            if (!pit.locked) {
+                finalPos.set(pit.uniqueID, { x: px, y: py });
+            }
+        }
+    }
+
+    // 3. Place earthing-only Lightning Conductor(s) cleanly above their linked Earthing Pit or Left Corridor
+    const lpsItems = earthingNodes.filter(it => it.name === 'Lightning Conductor');
+    for (const lps of lpsItems) {
+        if (lps.locked) continue;
+        const lpsEdges = edgesByNode.get(lps.uniqueID) ?? [];
+        const targetEdge = lpsEdges.find(e => e.from === lps.uniqueID || e.to === lps.uniqueID);
+        if (targetEdge) {
+            const otherId = targetEdge.from === lps.uniqueID ? targetEdge.to : targetEdge.from;
+            const other = itemsById.get(otherId);
+            if (other) {
+                const op = finalPos.get(otherId) ?? other.position;
+                const lx = Math.round(op.x + other.size.width / 2 - lps.size.width / 2);
+                const ly = Math.round(op.y - lps.size.height - 95);
+                finalPos.set(lps.uniqueID, { x: lx, y: Math.max(pMinY, ly) });
+                continue;
+            }
+        }
+        finalPos.set(lps.uniqueID, {
+            x: Math.round(pMinX - lps.size.width - 120),
+            y: Math.round(pMinY)
+        });
+    }
+};
+
 export const applyAutoArrange = (
     items: CanvasItem[],
     connectors: Connector[],
@@ -1233,25 +1448,35 @@ export const applyAutoArrange = (
 
     const itemsById = new Map(items.map(i => [i.uniqueID, i]));
 
-    // === STEP 1: real dependency graph from the wire list ===================
-    // Parents = whatever each node is actually wired FROM. Node kind is
-    // never consulted here.
-    const edges: Edge[] = [];
+    // === STEP 1: partition real dependency graph into Power vs Earthing ===
+    // Pass 1 lays out ONLY electrical power edges so adding/removing an
+    // earthing network never distorts or shifts the centered power spine.
+    const powerEdges: Edge[] = [];
+    const earthingEdges: Edge[] = [];
     for (const conn of connectors) {
         const from = conn.sourceItem?.uniqueID;
         const to = conn.targetItem?.uniqueID;
         if (!from || !to) continue;
         if (!itemsById.has(from) || !itemsById.has(to)) continue;
-        edges.push({
+        const edge: Edge = {
             from,
             to,
             sourcePointKey: conn.sourcePointKey,
             targetPointKey: conn.targetPointKey,
             conn
-        });
+        };
+        if (isEarthingConnector(conn)) {
+            earthingEdges.push(edge);
+        } else {
+            powerEdges.push(edge);
+        }
     }
 
-    if (edges.length === 0) return items;
+    const edges = powerEdges;
+
+    if (edges.length === 0 && earthingEdges.length === 0 && !items.some(i => isEarthingItem(i))) {
+        return items;
+    }
 
     // === Connected components (union-find over undirected wiring) ===========
     const connectedIds = new Set<string>();
@@ -1366,6 +1591,9 @@ export const applyAutoArrange = (
 
         packX += compWidth + CONFIG.GROUP_GAP_X;
     }
+
+    // === Pass 2: Dual-Channel Earthing Network outside Power Bounding Box ===
+    layoutEarthingNetwork(items, itemsById, powerEdges, earthingEdges, finalPos);
 
     // === Apply positions (locked items stay where the user put them) ========
     return items.map(it => {

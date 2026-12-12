@@ -61,20 +61,20 @@ interface AgentPanelProps {
  */
 const PRESET_GOALS = [
     {
-        label: 'Design the complete electrical system',
-        goal: 'Design the complete electrical installation for the loaded floor plan(s): place all light points, fans, exhaust fans, 5A socket boards, AC points and geyser points; add point switch boards; size and place the SPN DB, HTPN and (only if needed) VTPN; then generate the matching SLD and wire it fully. Follow the electrical-design-workflow skill and pause for my review at each milestone.'
+        label: 'Design complete CPWD electrical system (Residential / Commercial)',
+        goal: 'Design the complete electrical installation for the loaded floor plan(s) per CPWD DSR 2025: classify all rooms cleanly, place luminaires (use layout_suggest_led_grid for commercial/office/conference/classroom/server rooms or wall lights for residential), prefer BEE BLDC or duty-specific fans (Ceiling/Exhaust/Wall/Pedestal), place 5A boards, HVAC (layout_suggest_ac_sizing) & geyser points, add point switch boards & distribution boards (SPN DB, HTPN, VTPN, or LT Panel/DG/UPS/APFC/Lifts if commercial), build and wire the SLD, run sld_auto_rate, validate everything, and finish with get_cpwd_estimate_summary. Follow electrical-design-workflow and cpwd-commercial-systems skills and pause for review at milestones.'
     },
     {
-        label: 'Place loads only (no boards)',
-        goal: 'Place only the electrical loads on the floor plan: light points, ceiling fans, exhaust fans, 5A socket boards, AC points, geyser points and the call bell. Do not place any distribution boards or point switch boards, and do not generate the SLD yet.'
+        label: 'Place loads only (Lighting, Fans & HVAC)',
+        goal: 'Place only the electrical loads on the floor plan: light points (wall-mounted residential or lumen-grid LEDs via layout_suggest_led_grid), separated fans (BLDC/Ceiling, Exhaust on wet/kitchen boundary walls, Wall/Pedestal where needed), 5A socket boards, AC points (check tonnage with layout_suggest_ac_sizing), geyser points, and the call bell. Do not place distribution boards, point switch boards, or generate the SLD yet.'
     },
     {
-        label: 'Add boards and wire the existing layout',
-        goal: 'The loads are already placed on the floor plan. Add the point switch boards, size and place the distribution boards (SPN DB, HTPN, VTPN if needed) and the source, then generate the SLD and wire everything up. Verify at the end.'
+        label: 'Add boards, substation/standby & wire SLD',
+        goal: 'The loads are already placed on the floor plan. Add point switch boards, size and place distribution boards (SPN DB, HTPN, VTPN) plus any required commercial/standby panels (LT Cubical Panel, DG Set, UPS, APFC Panel) and the Source, then run layout_build_sld, wire everything cleanly, run sld_auto_rate, validate both views, and summarize the CPWD BOQ cost.'
     },
     {
-        label: 'Review and fix the current design',
-        goal: 'Review the current layout and SLD. Run layout_validate and validate_diagram, explain every problem you find in plain language, and fix the errors. Do not add new loads unless a validation error requires it.'
+        label: 'Fire alarm (IS 2189), compliance QA & cost audit',
+        goal: 'Audit the current layout and SLD: check IS 2189 fire alarm coverage with layout_validate_fire_alarm (place missing FACP, smoke/heat detectors, MCP or hooter/strobe if fire alarm is incomplete), run layout_validate and validate_diagram, fix all reported errors, run sld_auto_rate if needed, and report the full CPWD DSR 2025 cost breakdown via get_cpwd_estimate_summary.'
     }
 ];
 

@@ -54,7 +54,7 @@ export interface ItemRule {
  * Rule definition for a connector
  */
 export interface ConnectorRule {
-    materialType: 'Cable' | 'Wiring';
+    materialType: 'Cable' | 'Wiring' | 'Earthing';
     defaults: {
         properties: Record<string, string>;
         laying?: Record<string, string>;
@@ -97,7 +97,85 @@ const LOAD_ITEMS: ItemRule[] = [
             connectionPoints: { "in": { x: 30, y: 0 } }
         },
         defaults: {
-            properties: { "Power": "75 W", "Description": "Ceiling Fan", "Type": "Appliance" }
+            properties: { "Power": "38 W", "Type": "AC Ceiling Fan", "Description": "AC Ceiling Fan (Dept. SoR)" }
+        }
+    },
+    {
+        name: "BLDC Fan",
+        category: "load",
+        geometry: {
+            size: { width: 60, height: 60 },
+            connectionPoints: { "in": { x: 30, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "35 W", "Control Type": "With Remote", "Sweep / Spec": "1200 mm", "Description": "BLDC Ceiling Fan (DSR Ch. 9)", "Type": "Appliance" }
+        }
+    },
+    {
+        name: "Wall Fan",
+        category: "load",
+        geometry: {
+            size: { width: 80, height: 80 },
+            connectionPoints: { "in": { x: 40, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "85 W", "Type": "Wall Mounting Air-Circulator", "Description": "Wall Fan (Dept. SoR)" }
+        }
+    },
+    {
+        name: "Pedestal Fan",
+        category: "load",
+        geometry: {
+            size: { width: 80, height: 90 },
+            connectionPoints: { "in": { x: 40, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "75 W", "Type": "Adjustable Pedestal Fan", "Description": "Pedestal Fan (Dept. SoR)" }
+        }
+    },
+    {
+        name: "Fans (AC, Exhaust, Circulator)",
+        category: "load",
+        geometry: {
+            size: { width: 60, height: 60 },
+            connectionPoints: { "in": { x: 30, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "52 W", "Type": "AC Ceiling Fan", "Description": "AC / Exhaust / Circulator Fan" }
+        }
+    },
+    {
+        name: "LED Light",
+        category: "load",
+        geometry: {
+            size: { width: 60, height: 60 },
+            connectionPoints: { "in": { x: 30, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "18 W", "Fixture Category": "LED Industrial Batten", "Description": "LED Luminaire (IS 10322)", "Type": "Lighting" }
+        }
+    },
+    {
+        name: "Air Conditioning",
+        category: "load",
+        geometry: {
+            size: { width: 80, height: 60 },
+            connectionPoints: { "in": { x: 40, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "1600 W", "AC Category": "Split AC (P1 DSR)", "Capacity / Spec": "1.5 TR, BEE 4-Star", "Description": "Air Conditioning Unit", "Type": "Appliance" }
+        },
+        requiresBackendInit: true
+    },
+    {
+        name: "Power & Industrial Socket",
+        category: "load",
+        geometry: {
+            size: { width: 80, height: 60 },
+            connectionPoints: { "in": { x: 40, y: 0 } }
+        },
+        defaults: {
+            properties: { "Power": "1500 W", "Type": "Power Plug Wiring (2x4+1x4 Cu)", "Description": "16A/20A Power & Industrial Socket" }
         }
     },
     {
@@ -187,6 +265,27 @@ const SOURCE_ITEMS: ItemRule[] = [
                 "Frequency": "50 Hz"
             }
         }
+    },
+    {
+        name: "DG Set",
+        category: "source",
+        geometry: {
+            size: { width: 140, height: 120 },
+            connectionPoints: {
+                "out": { x: 70, y: 120 },
+                "earth_left": { x: 0, y: 60 },
+                "earth_right": { x: 140, y: 60 },
+                "earth_neutral": { x: 140, y: 92 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Type": "Silent / Acoustic Enclosed",
+                "Capacity": "25 kVA",
+                "Fuel & Standard": "Diesel 415V 3-Ph CPCB"
+            }
+        },
+        requiresBackendInit: true
     }
 ];
 
@@ -202,14 +301,16 @@ const SWITCH_ITEMS: ItemRule[] = [
             size: { width: 100, height: 100 },
             connectionPoints: {
                 "in": { x: 50, y: 0 },
-                "out": { x: 50, y: 100 }
+                "out": { x: 50, y: 100 },
+                "earth_left": { x: 0, y: 50 },
+                "earth_right": { x: 100, y: 50 }
             }
         },
         defaults: {
             properties: {
                 "Current Rating": "63 A",
                 "Voltage": "415V TPN",
-                "Company": "Havells"
+                "Company": "CPWD Approved Make"
             },
             accessories: [
                 { "endbox_required": "false", "number_of_endbox": "2" }
@@ -225,17 +326,97 @@ const SWITCH_ITEMS: ItemRule[] = [
             connectionPoints: {
                 "in1": { x: 31, y: 0 },
                 "in2": { x: 85, y: 0 },
-                "out": { x: 58, y: 100 }
+                "out": { x: 58, y: 100 },
+                "earth_left": { x: 0, y: 50 },
+                "earth_right": { x: 100, y: 50 }
             }
         },
         defaults: {
             properties: {
                 "Current Rating": "63 A",
                 "Voltage": "415V TPN",
-                "Company": "Havells"
+                "Company": "CPWD Approved Make"
             }
         },
         requiresBackendInit: true
+    },
+    {
+        name: "VCB Panel",
+        category: "switch",
+        geometry: {
+            size: { width: 140, height: 140 },
+            connectionPoints: {
+                "in": { x: 70, y: 0 },
+                "out1": { x: 40, y: 140 },
+                "out2": { x: 100, y: 140 },
+                "earth_left": { x: 0, y: 70 },
+                "earth_right": { x: 140, y: 70 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Voltage & Rating": "11 kV 800A",
+                "Configuration": "Single Panel",
+                "Short-Circuit": "26.3 kA / 1 sec"
+            }
+        },
+        requiresBackendInit: true
+    },
+    {
+        name: "MCCB",
+        category: "switch",
+        geometry: {
+            size: { width: 80, height: 90 },
+            connectionPoints: {
+                "in": { x: 40, y: 0 },
+                "out": { x: 40, y: 90 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Current Rating": "100 A",
+                "Breaking Capacity": "16 kA",
+                "Pole": "TP",
+                "Company": "CPWD Approved Make"
+            }
+        }
+    },
+    {
+        name: "RCCB",
+        category: "switch",
+        geometry: {
+            size: { width: 80, height: 90 },
+            connectionPoints: {
+                "in": { x: 40, y: 0 },
+                "out": { x: 40, y: 90 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Current Rating": "40 A",
+                "Pole": "2P",
+                "Sensitivity": "30mA / 100mA",
+                "Company": "CPWD Approved Make"
+            }
+        }
+    },
+    {
+        name: "Lighting Controls",
+        category: "switch",
+        geometry: {
+            size: { width: 70, height: 70 },
+            connectionPoints: {
+                "in": { x: 35, y: 0 },
+                "out": { x: 35, y: 70 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Power": "5 W",
+                "Type": "PIR Occupancy Sensor (Non-Regulating)",
+                "Capacity / Coverage": "10A, 5m dia"
+            }
+        }
     }
 ];
 
@@ -252,17 +433,20 @@ const DISTRIBUTION_ITEMS: ItemRule[] = [
             size: { width: 120, height: 150 },
             connectionPoints: {
                 "in": { x: 60, y: 0 },
-                "out": { x: 60, y: 150 }
+                "out": { x: 60, y: 150 },
+                "earth_left": { x: 0, y: 75 },
+                "earth_right": { x: 120, y: 75 }
             }
         },
         defaults: {
             properties: {
-                "Way": "4",
-                "Company": "Havells"
+                "Current Rating": "Up to 250A",
+                "Way": "4 way (4+12)",
+                "Company": "CPWD Approved Make"
             }
         },
         requiresBackendInit: true,
-        defaultWay: "4"
+        defaultWay: "4 way (4+12)"
     },
     {
         name: "HTPN",
@@ -272,17 +456,19 @@ const DISTRIBUTION_ITEMS: ItemRule[] = [
             size: { width: 150, height: 120 },
             connectionPoints: {
                 "in": { x: 75, y: 0 },
-                "out": { x: 75, y: 120 }
+                "out": { x: 75, y: 120 },
+                "earth_left": { x: 0, y: 60 },
+                "earth_right": { x: 150, y: 60 }
             }
         },
         defaults: {
             properties: {
-                "Way": "4",
-                "Company": "Havells"
+                "Way": "4 way (4+12)",
+                "Company": "CPWD Approved Make"
             }
         },
         requiresBackendInit: true,
-        defaultWay: "4"
+        defaultWay: "4 way (4+12)"
     },
     {
         name: "SPN DB",
@@ -291,17 +477,19 @@ const DISTRIBUTION_ITEMS: ItemRule[] = [
             // Dynamic - calculated by GeometryCalculator based on Way
             size: { width: 100, height: 100 },
             connectionPoints: {
-                "in": { x: 50, y: 0 }
+                "in": { x: 50, y: 0 },
+                "earth_left": { x: 0, y: 50 },
+                "earth_right": { x: 100, y: 50 }
             }
         },
         defaults: {
             properties: {
-                "Way": "2+4",
-                "Company": "Havells"
+                "Way": "6 way (2+4)",
+                "Company": "CPWD Approved Make"
             }
         },
         requiresBackendInit: true,
-        defaultWay: "2+4"
+        defaultWay: "6 way (2+4)"
     },
     {
         name: "Busbar Chamber",
@@ -316,13 +504,100 @@ const DISTRIBUTION_ITEMS: ItemRule[] = [
                 "out3": { x: 150, y: 150 },
                 "out4": { x: 210, y: 150 },
                 "out5": { x: 270, y: 150 },
-                "out6": { x: 330, y: 150 }
+                "out6": { x: 330, y: 150 },
+                "earth_left": { x: 0, y: 75 },
+                "earth_right": { x: 360, y: 75 }
             }
         },
         defaults: {
             properties: {
                 "Length": "1",
-                "Company": "Havells"
+                "Company": "CPWD Approved Make"
+            }
+        },
+        requiresBackendInit: true
+    },
+    {
+        name: "Transformer",
+        category: "distribution",
+        geometry: {
+            size: { width: 140, height: 140 },
+            connectionPoints: {
+                "in": { x: 70, y: 0 },
+                "out": { x: 70, y: 140 },
+                "earth_left": { x: 0, y: 70 },
+                "earth_right": { x: 140, y: 70 },
+                "earth_neutral": { x: 140, y: 108 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Transformer Type": "Oil Filled ONAN",
+                "Capacity": "250 kVA",
+                "Efficiency / Standard": "IS 1180 Level 2"
+            }
+        },
+        requiresBackendInit: true
+    },
+    {
+        name: "APFC Panel",
+        category: "distribution",
+        geometry: {
+            size: { width: 120, height: 100 },
+            connectionPoints: {
+                "in": { x: 60, y: 0 },
+                "earth_left": { x: 0, y: 50 },
+                "earth_right": { x: 120, y: 50 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Panel Technology": "Conventional 14% Detuned APFC Panel",
+                "Capacity": "50 kVAR",
+                "Protection & Stages": "50kA MCCB + 8/12-Stage + 525V MPP Cap"
+            }
+        }
+    },
+    {
+        name: "UPS",
+        category: "distribution",
+        geometry: {
+            size: { width: 120, height: 100 },
+            connectionPoints: {
+                "in": { x: 60, y: 0 },
+                "out": { x: 60, y: 100 },
+                "earth_left": { x: 0, y: 50 },
+                "earth_right": { x: 120, y: 50 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Phase Configuration": "1-Ph In / 1-Ph Out Online UPS",
+                "Capacity": "2 kVA",
+                "Topology & Backup": "IGBT True Sine Wave, 30-min SMF Battery"
+            }
+        }
+    },
+    {
+        name: "Rising Mains",
+        category: "distribution",
+        geometry: {
+            size: { width: 100, height: 180 },
+            connectionPoints: {
+                "in": { x: 50, y: 180 },
+                "out1": { x: 100, y: 30 },
+                "out2": { x: 100, y: 70 },
+                "out3": { x: 100, y: 110 },
+                "out4": { x: 100, y: 150 },
+                "earth_left": { x: 0, y: 90 },
+                "earth_right": { x: 100, y: 90 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Type": "Sandwiched / Bus Trunking",
+                "Rating / Spec": "DSR 3.1.5",
+                "Length": "12"
             }
         },
         requiresBackendInit: true
@@ -409,7 +684,10 @@ const OTHER_ITEMS: ItemRule[] = [
         category: "distribution",
         geometry: {
             size: { width: 300, height: 200 }, // Default size, will be dynamic
-            connectionPoints: {}
+            connectionPoints: {
+                "earth_left": { x: 0, y: 100 },
+                "earth_right": { x: 300, y: 100 }
+            }
         },
         defaults: {
             properties: {
@@ -438,6 +716,144 @@ const OTHER_ITEMS: ItemRule[] = [
                 "Align": "left"
             }
         }
+    },
+    {
+        name: "Earthing",
+        category: "other",
+        geometry: {
+            size: { width: 60, height: 70 },
+            connectionPoints: {
+                "in": { x: 30, y: 0 },
+                "earth_left": { x: 0, y: 35 },
+                "earth_right": { x: 60, y: 35 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Type": "Copper Plate (With Charcoal & Salt)",
+                "Size / Spec": "600x600x3 mm"
+            }
+        }
+    },
+    {
+        name: "Lightning Conductor",
+        category: "other",
+        geometry: {
+            size: { width: 80, height: 100 },
+            connectionPoints: {
+                "in": { x: 40, y: 0 },
+                "out": { x: 40, y: 100 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Component Type": "Single-Prong Finial (Supply & Fix)",
+                "Material / Spec": "25mm dia x 300mm GI Tube + 85mm Base",
+                "Mounting / Run": "Roof Apex"
+            }
+        }
+    },
+    {
+        name: "Pole Erection",
+        category: "other",
+        geometry: {
+            size: { width: 80, height: 120 },
+            connectionPoints: {
+                "in": { x: 40, y: 0 },
+                "out": { x: 40, y: 120 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Pole / Accessory Type": "RCC / PCC Pole Erection",
+                "Length / Size Spec": "4.5m to 6.5m",
+                "Foundation / Class": "Brick Ballast + 150mm CC 1:3:6"
+            }
+        }
+    },
+    {
+        name: "Cable Tray",
+        category: "other",
+        geometry: {
+            size: { width: 120, height: 80 },
+            connectionPoints: {
+                "in": { x: 60, y: 0 },
+                "out": { x: 60, y: 80 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Material / Finish": "Powder Coated M.S.",
+                "Fitting Type": "Straight Perforated Tray (per m)",
+                "Tray Size": "100 mm width X 50 mm depth X 1.6 mm thickness",
+                "Length": "1"
+            }
+        }
+    },
+    {
+        name: "Lifts",
+        category: "load",
+        geometry: {
+            size: { width: 110, height: 110 },
+            connectionPoints: { "in": { x: 55, y: 0 } }
+        },
+        defaults: {
+            properties: {
+                "Power": "11000 W",
+                "Lift Type": "MRL Passenger Lift",
+                "Capacity & Stops": "13 Passenger (884 kg), G+4 / 5 Stops",
+                "Drive & Supply": "1.0 MPS VVVF Regen, 415V 3-Ph + ARD"
+            }
+        }
+    },
+    {
+        name: "Fire Alarm System",
+        category: "other",
+        geometry: {
+            size: { width: 120, height: 100 },
+            connectionPoints: {
+                "in": { x: 60, y: 0 },
+                "out1": { x: 30, y: 100 },
+                "out2": { x: 90, y: 100 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Power": "150 W",
+                "Device / Panel": "Addressable FACP (Two Loop)",
+                "Approval / Standard": "IS 2189 / UL / LPCB"
+            }
+        },
+        requiresBackendInit: true
+    },
+    {
+        name: "Earth Busbar",
+        category: "other",
+        geometry: {
+            size: { width: 240, height: 60 },
+            connectionPoints: {
+                "earth_tap1": { x: 30, y: 0 },
+                "earth_tap2": { x: 66, y: 0 },
+                "earth_tap3": { x: 102, y: 0 },
+                "earth_tap4": { x: 138, y: 0 },
+                "earth_tap5": { x: 174, y: 0 },
+                "earth_tap6": { x: 210, y: 0 },
+                "earth_out1": { x: 60, y: 60 },
+                "earth_out2": { x: 180, y: 60 },
+                "earth_left": { x: 0, y: 30 },
+                "earth_right": { x: 240, y: 30 }
+            }
+        },
+        defaults: {
+            properties: {
+                "Item": "Copper Earth Busbar 50x5 mm",
+                "Material / Spec": "Electrolytic Copper 50 mm x 5 mm on DMC Insulators",
+                "Length": "1",
+                "Taps": "6",
+                "Unit": "Meter"
+            }
+        },
+        requiresBackendInit: true
     }
 ];
 
@@ -452,9 +868,10 @@ const CONNECTOR_RULES: ConnectorRule[] = [
             properties: {
                 "Conductor": "Aluminium",
                 "Armoured": "Armoured",
+                "Voltage Grade": "1.1 kV LT",
                 "Core": "2 Core",
-                "Size": "4 sq.mm.",
-                "Company": "KEI"
+                "Size": "6 sq.mm.",
+                "Company": "Approved Make"
             },
             laying: {},
             accessories: []
@@ -464,10 +881,21 @@ const CONNECTOR_RULES: ConnectorRule[] = [
         materialType: "Wiring",
         defaults: {
             properties: {
-                "Conductor": "Copper",
-                "Type": "FR",
-                "Size": "1.5 sq.mm.",
-                "Company": "Finolex"
+                "Conduit": "Medium Class PVC Conduit",
+                "Conduit size": "Suitable",
+                "Conductor Size": "2 x 1.5 + 1 x 1.5 ECC"
+            },
+            laying: {},
+            accessories: []
+        }
+    },
+    {
+        materialType: "Earthing",
+        defaults: {
+            properties: {
+                "Type": "Surface / Recess Earth Strip (GI)",
+                "Size / Spec": "25x5 mm GI Strip",
+                "Earthing Role": "Body Earthing (Protective)"
             },
             laying: {},
             accessories: []
@@ -625,6 +1053,12 @@ export class DefaultRulesEngine {
      * Three-phase items - require 3.5/4 Core cables or 3-wire phase configuration
      */
     private static readonly THREE_PHASE_ITEMS = [
+        "VCB Panel",
+        "Transformer",
+        "DG Set",
+        "APFC Panel",
+        "Lifts",
+        "Rising Mains",
         "VTPN",
         "HTPN",
         "Source",  // Source is typically 3-phase
@@ -678,6 +1112,17 @@ export class DefaultRulesEngine {
         // Check explicit three-phase items
         if (this.THREE_PHASE_ITEMS.includes(itemName)) {
             return 'three-phase';
+        }
+
+        // UPS incomer phase depends on Phase Configuration ("3-Ph In / ..." vs "1-Ph In / ...")
+        if (itemName === 'UPS') {
+            const cfg = (itemProperties?.["Phase Configuration"] || "").toUpperCase();
+            return cfg.includes("3-PH IN") ? 'three-phase' : 'single-phase';
+        }
+
+        // Infrastructure / protective items are phase-agnostic
+        if (itemName === 'Cable Tray' || itemName === 'Pole Erection' || itemName === 'Lightning Conductor' || itemName === 'Earthing') {
+            return 'unknown';
         }
 
         // Check explicit single-phase items
@@ -771,30 +1216,30 @@ export class DefaultRulesEngine {
                 neutral: 0,
                 earth: 1,
                 description: "2 x wire (P+N) + 1 x wire (E)",
-                conductorSize: "2 x 1.5 sq.mm"
+                conductorSize: "2 x 1.5 + 1 x 1.5 ECC"
             };
         }
 
         const phaseType = this.getItemPhaseType(targetItemName, targetProperties);
 
         if (phaseType === 'three-phase') {
-            // Three-phase: 3 wires for phase + 2 for neutral/earth
+            // Three-phase: 4 wires for phases+neutral + 2 earth (CPWD DSR Sheet 21)
             return {
                 phase: 3,
                 neutral: 2,
-                earth: 0,  // Earth included in neutral count for 3-phase
-                description: "3 x wire (R,Y,B) + 2 x wire (N+E)",
-                conductorSize: "3 x 1.5 + 2 x 1.5 sq.mm"
+                earth: 0,
+                description: "4 x wire (R,Y,B,N) + 2 x ECC",
+                conductorSize: "4 x 2.5 + 2 x 2.5 ECC"
             };
         }
 
         // Single-phase: 2 wires for phase + neutral, 1 for earth
         return {
             phase: 2,
-            neutral: 0,  // Neutral included in phase count for single-phase
+            neutral: 0,
             earth: 1,
             description: "2 x wire (P+N) + 1 x wire (E)",
-            conductorSize: "2 x 1.5 + 1 x 1.5 sq.mm"
+            conductorSize: "2 x 1.5 + 1 x 1.5 ECC"
         };
     }
 
@@ -818,13 +1263,13 @@ export class DefaultRulesEngine {
     /**
      * Gets complete connector defaults with dynamic core/wire configuration
      * based on the target (downstream) item
-     * @param materialType - 'Cable' or 'Wiring'
+     * @param materialType - 'Cable', 'Wiring', or 'Earthing'
      * @param targetItemName - Name of the target item
      * @param targetProperties - Properties of the target item (optional)
      * @returns Connector defaults with appropriate core/wire configuration
      */
     static getConnectorDefaultsForTarget(
-        materialType: 'Cable' | 'Wiring',
+        materialType: 'Cable' | 'Wiring' | 'Earthing',
         targetItemName: string,
         targetProperties?: Record<string, string>
     ): ConnectorRule['defaults'] {

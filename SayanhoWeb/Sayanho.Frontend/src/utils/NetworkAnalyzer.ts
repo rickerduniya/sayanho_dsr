@@ -1,5 +1,6 @@
 import { CanvasItem, Connector, CanvasSheet } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
+import { isEarthingConnector } from './PhaseCompatibility';
 
 export type ResolvedPhase = 'R' | 'Y' | 'B' | 'ALL' | '';
 
@@ -205,7 +206,9 @@ export class NetworkAnalyzer {
             if (voltageStr.includes("415")) voltage = 415;
             else if (voltageStr.includes("440")) voltage = 440;
 
-            const sourceConnectors = this.allConnectors.filter(c => c.sourceItem.uniqueID === source.uniqueID);
+            const sourceConnectors = this.allConnectors.filter(c =>
+                c.sourceItem.uniqueID === source.uniqueID && !isEarthingConnector(c)
+            );
 
             sourceConnectors.forEach(connector => {
                 this.traceAndCalculateCurrent(connector, voltage, phaseType, "", new Set<string>(), new Set<string>());
@@ -248,6 +251,7 @@ export class NetworkAnalyzer {
         visited: Set<string>,
         visitedNets: Set<string>
     ): void {
+        if (isEarthingConnector(connector)) return;
         const edgeKey = this.getConnectorKey(connector);
         if (visited.has(edgeKey)) return;
         visited.add(edgeKey);
@@ -397,8 +401,10 @@ export class NetworkAnalyzer {
                 return;
             }
 
-            // Trace outgoing connectors
-            const outgoingConnectors = this.allConnectors.filter(c => c.sourceItem.uniqueID === targetItem.uniqueID);
+            // Trace outgoing connectors (ignore protective/system earthing links)
+            const outgoingConnectors = this.allConnectors.filter(c =>
+                c.sourceItem.uniqueID === targetItem.uniqueID && !isEarthingConnector(c)
+            );
 
             if (outgoingConnectors.length > 0) {
                 let totalCurrent = 0;

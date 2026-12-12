@@ -147,6 +147,54 @@ export function getOutgoingPhaseType(item: CanvasItem, pointKey: string): PhaseI
         return { kind: 'unknown', label: `${name} outgoing (unconfigured voltage)` };
     }
 
+    if (name === 'VCB Panel') {
+        return { kind: 'three', label: `VCB Panel outgoing ${pointKey} (3-phase HT)` };
+    }
+
+    if (name === 'Transformer') {
+        return { kind: 'three', label: 'Transformer LT secondary (415V 3-phase Dyn11)' };
+    }
+
+    if (name === 'DG Set') {
+        return { kind: 'three', label: 'DG Set output (415V 3-phase)' };
+    }
+
+    if (name === 'UPS') {
+        const cfg = norm(props['Phase Configuration']);
+        if (/3-ph\s+out/i.test(cfg)) {
+            return { kind: 'three', label: `UPS outgoing (${cfg})` };
+        }
+        return { kind: 'single', label: cfg ? `UPS outgoing (${cfg})` : 'UPS outgoing (single-phase)' };
+    }
+
+    if (name === 'Cable Tray' || name === 'Pole Erection' || name === 'Lightning Conductor' || name === 'Earthing') {
+        return { kind: 'unknown', label: `${name} (phase-agnostic / infrastructure)` };
+    }
+
+    if (name === 'Rising Mains') {
+        const pole = norm(props['Pole']);
+        if (isSinglePhasePole(pole)) {
+            return { kind: 'single', label: `Rising Mains tap ${pointKey} (single-phase ${pole})` };
+        }
+        return { kind: 'three', label: `Rising Mains ${pointKey} (3-phase)` };
+    }
+
+    if (name === 'MCCB') {
+        const pole = norm(props['Pole'] || 'TP');
+        if (isSinglePhasePole(pole)) {
+            return { kind: 'single', label: `MCCB outgoing (${pole}, single-phase)` };
+        }
+        return { kind: 'three', label: `MCCB outgoing (${pole}, 3-phase)` };
+    }
+
+    if (name === 'RCCB') {
+        const pole = norm(props['Pole'] || '2P');
+        if (isThreePhasePole(pole)) {
+            return { kind: 'three', label: `RCCB outgoing (${pole}, 3-phase)` };
+        }
+        return { kind: 'single', label: `RCCB outgoing (${pole}, single-phase)` };
+    }
+
     if (name === 'Point Switch Board' || name === 'Avg. 5A Switch Board') {
         return { kind: 'single', label: `${name} outgoing ${pointKey} (single-phase)` };
     }
@@ -175,6 +223,54 @@ export function getIncomingPhaseType(item: CanvasItem, pointKey: string): PhaseI
 
     if (name.includes('VTPN')) {
         return { kind: 'three', label: 'VTPN incomer (3-phase)' };
+    }
+
+    if (name === 'VCB Panel') {
+        return { kind: 'three', label: 'VCB Panel incomer (3-phase HT)' };
+    }
+
+    if (name === 'Transformer') {
+        return { kind: 'three', label: 'Transformer HV incomer (3-phase Dyn11)' };
+    }
+
+    if (name === 'Rising Mains') {
+        return { kind: 'three', label: 'Rising Mains incomer (415V 3-phase)' };
+    }
+
+    if (name === 'APFC Panel') {
+        return { kind: 'three', label: 'APFC Panel incomer (415V 3-phase)' };
+    }
+
+    if (name === 'Lifts') {
+        return { kind: 'three', label: 'Lifts motor incomer (415V 3-phase)' };
+    }
+
+    if (name === 'UPS') {
+        const cfg = norm(props['Phase Configuration']);
+        if (/3-ph\s+in/i.test(cfg)) {
+            return { kind: 'three', label: `UPS incomer (${cfg})` };
+        }
+        return { kind: 'single', label: cfg ? `UPS incomer (${cfg})` : 'UPS incomer (single-phase)' };
+    }
+
+    if (name === 'MCCB') {
+        const pole = norm(props['Pole'] || 'TP');
+        if (isSinglePhasePole(pole)) {
+            return { kind: 'single', label: `MCCB incomer (${pole}, single-phase)` };
+        }
+        return { kind: 'three', label: `MCCB incomer (${pole}, 3-phase)` };
+    }
+
+    if (name === 'RCCB') {
+        const pole = norm(props['Pole'] || '2P');
+        if (isThreePhasePole(pole)) {
+            return { kind: 'three', label: `RCCB incomer (${pole}, 3-phase)` };
+        }
+        return { kind: 'single', label: `RCCB incomer (${pole}, single-phase)` };
+    }
+
+    if (name === 'Earthing' || name === 'Lightning Conductor' || name === 'Cable Tray' || name === 'Pole Erection') {
+        return { kind: 'unknown', label: `${name} connection (infrastructure / protective)` };
     }
 
     if (name === 'SPN DB') {
@@ -222,8 +318,8 @@ export function getIncomingPhaseType(item: CanvasItem, pointKey: string): PhaseI
         return { kind: 'unknown', label: `${name} incomer (unconfigured voltage)` };
     }
 
-    if (name === 'Source') {
-        return { kind: 'unknown', label: 'Source has no incomer' };
+    if (name === 'Source' || name === 'DG Set') {
+        return { kind: 'unknown', label: `${name} has no AC incomer` };
     }
 
     if (name === 'Portal') {
@@ -250,12 +346,91 @@ const THREE_SOURCE_HINT =
 const SINGLE_SOURCE_HINT =
     'Feed it from a single-phase outgoing: Source (1-phase), HTPN way, SPN DB outgoing, Busbar R/Y/B tap, LT Panel single-phase outgoing (SP/DP/1P with R/Y/B), or Main/Change-Over Switch at 230V DP.';
 
+export function isEarthingItem(item?: Pick<CanvasItem, 'name'> | null): boolean {
+    const n = (item?.name || '').trim();
+    return n === 'Earthing' || n === 'Earth Busbar';
+}
+
+export function isEarthingPort(item: Pick<CanvasItem, 'name'> | null | undefined, pointKey?: string): boolean {
+    const k = (pointKey || '').trim().toLowerCase();
+    return k.startsWith('earth') || isEarthingItem(item);
+}
+
+export function isNeutralEarthPort(pointKey?: string): boolean {
+    return (pointKey || '').trim().toLowerCase() === 'earth_neutral';
+}
+
+export function isEarthingConnector(connector?: Connector | null): boolean {
+    if (!connector) return false;
+    return (
+        connector.materialType === 'Earthing' ||
+        isEarthingPort(connector.sourceItem, connector.sourcePointKey) ||
+        isEarthingPort(connector.targetItem, connector.targetPointKey)
+    );
+}
+
+/**
+ * Earthing pits and busbar rails collect multiple incoming earth conductors
+ * per IS 3043 / CPWD practice.
+ */
+export function allowsMultipleEarthConnections(item: Pick<CanvasItem, 'name'>, pointKey?: string): boolean {
+    const name = (item?.name || '').trim();
+    const k = (pointKey || '').trim().toLowerCase();
+    if (name === 'Earthing') return true;
+    if (name === 'Earth Busbar' && (k === 'earth_out1' || k === 'earth_out2' || k === 'earth_left' || k === 'earth_right')) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Orders an earthing click pair so the logical direction runs
+ * Equipment -> Earth Busbar -> Earthing Pit (and LPS -> Earthing).
+ */
+export function normalizeEarthingDirection(
+    a: { item: CanvasItem; pointKey: string },
+    b: { item: CanvasItem; pointKey: string }
+): { source: { item: CanvasItem; pointKey: string }; target: { item: CanvasItem; pointKey: string } } {
+    const rank = (item: CanvasItem): number => {
+        if (item.name === 'Earthing') return 2;
+        if (item.name === 'Earth Busbar') return 1;
+        return 0;
+    };
+    const rA = rank(a.item);
+    const rB = rank(b.item);
+    if (rA > rB) return { source: b, target: a };
+    if (rB > rA) return { source: a, target: b };
+
+    const kA = a.pointKey.toLowerCase();
+    const kB = b.pointKey.toLowerCase();
+    if (kA === 'earth_left' && kB === 'earth_right') return { source: b, target: a };
+    return { source: a, target: b };
+}
+
 export function validateConnectionPhase(
     sourceItem: CanvasItem,
     sourcePointKey: string,
     targetItem: CanvasItem,
     targetPointKey: string
 ): PhaseValidationResult {
+    const srcIsEarthPort = isEarthingPort(sourceItem, sourcePointKey);
+    const dstIsEarthPort = isEarthingPort(targetItem, targetPointKey);
+    const isLpsToEarth =
+        (sourceItem?.name === 'Lightning Conductor' && isEarthingItem(targetItem)) ||
+        (isEarthingItem(sourceItem) && targetItem?.name === 'Lightning Conductor');
+
+    if (srcIsEarthPort || dstIsEarthPort) {
+        if ((srcIsEarthPort && dstIsEarthPort) || isLpsToEarth) {
+            return { ok: true, sourceKind: 'unknown', targetKind: 'unknown' };
+        }
+        return {
+            ok: false,
+            sourceKind: 'unknown',
+            targetKind: 'unknown',
+            error: `Earthing connection mismatch: "${sourceItem.name}" (${sourcePointKey}) cannot connect to "${targetItem.name}" (${targetPointKey}). Connect earthing terminals only to Earthing, Earth Busbar, or loop body-earth lugs.`
+        };
+    }
+
     const src = getOutgoingPhaseType(sourceItem, sourcePointKey);
     const dst = getIncomingPhaseType(targetItem, targetPointKey);
 

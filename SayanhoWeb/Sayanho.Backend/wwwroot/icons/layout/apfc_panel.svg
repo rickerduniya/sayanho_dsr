@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="50" viewBox="0 0 80 50">
+  <rect x="3" y="4" width="74" height="42" fill="#fff" stroke="#000" stroke-width="2.5"/>
+  <line x1="10" y1="25" x2="26" y2="25" stroke="#000" stroke-width="2"/>
+  <line x1="26" y1="14" x2="26" y2="36" stroke="#000" stroke-width="2.5"/>
+  <line x1="33" y1="14" x2="33" y2="36" stroke="#000" stroke-width="2.5"/>
+  <line x1="33" y1="25" x2="42" y2="25" stroke="#000" stroke-width="2"/>
+  <text x="58" y="29" text-anchor="middle" font-family="Arial, sans-serif" font-size="10" font-weight="bold" fill="#000">APFC</text>
+</svg>

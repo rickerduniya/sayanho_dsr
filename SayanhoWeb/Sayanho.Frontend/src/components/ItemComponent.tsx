@@ -4,6 +4,7 @@ import { Group, Rect, Image as KonvaImage, Circle, Transformer, Text } from 'rea
 import { CanvasItem as CanvasItemType } from '../types';
 import { api } from '../services/api';
 import { CacheService } from '../services/CacheService';
+import { isEarthingPort, isNeutralEarthPort } from '../utils/PhaseCompatibility';
 
 
 interface ItemComponentProps {
@@ -106,41 +107,41 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
                     try {
                         const parser = new DOMParser();
                         const doc = parser.parseFromString(svgString, "image/svg+xml");
-                        // Select common SVG shapes and text
-                        const elements = doc.querySelectorAll('path, circle, rect, line, polyline, polygon, text');
+                        // Select common SVG shapes and text (including ellipse for pedestal/pole icons)
+                        const elements = doc.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse, text');
                         const targetColor = theme === 'dark' ? '#ffffff' : '#000000';
 
                         elements.forEach(el => {
                             const fill = el.getAttribute('fill');
                             const stroke = el.getAttribute('stroke');
                             const style = el.getAttribute('style') || '';
+                            const fillLower = (fill || '').trim().toLowerCase();
+                            const strokeLower = (stroke || '').trim().toLowerCase();
 
                             // 1. Remove white background fills
-                            if (fill && (fill === 'white' || fill === '#ffffff' || fill === '#fff')) {
+                            if (fillLower === 'white' || fillLower === '#ffffff' || fillLower === '#fff') {
                                 el.setAttribute('fill', 'none');
                             }
 
-                            // 2. Replace black strokes with target color
-                            if (stroke && (stroke === 'black' || stroke === '#000000' || stroke === '#000')) {
+                            // 2. Replace black/dark strokes with target color
+                            if (strokeLower === 'black' || strokeLower === '#000000' || strokeLower === '#000' || strokeLower === '#111') {
                                 el.setAttribute('stroke', targetColor);
                             }
-                            if (style.includes('stroke:black') || style.includes('stroke:#000')) {
-                                el.setAttribute('style', style.replace(/stroke:\s*(black|#000000|#000)/gi, `stroke:${targetColor}`));
+                            if (/stroke:\s*(black|#000000|#000|#111)/i.test(style)) {
+                                el.setAttribute('style', style.replace(/stroke:\s*(black|#000000|#000|#111)/gi, `stroke:${targetColor}`));
                             }
 
-                            // 3. Replace black fills with target color
-                            if (fill && (fill === 'black' || fill === '#000000' || fill === '#000')) {
+                            // 3. Replace black/dark fills with target color (case-insensitive: handles fill="Black")
+                            if (fillLower === 'black' || fillLower === '#000000' || fillLower === '#000' || fillLower === '#111') {
                                 el.setAttribute('fill', targetColor);
                             }
-                            if (style.includes('fill:black') || style.includes('fill:#000')) {
-                                el.setAttribute('style', style.replace(/fill:\s*(black|#000000|#000)/gi, `fill:${targetColor}`));
+                            if (/fill:\s*(black|#000000|#000|#111)/i.test(style)) {
+                                el.setAttribute('style', style.replace(/fill:\s*(black|#000000|#000|#111)/gi, `fill:${targetColor}`));
                             }
 
                             // 4. Handle implicit default fill (which is black)
                             // If an element has NO fill and NO stroke defined, SVG defaults to black fill.
-                            // We must apply target color here.
-                            // Exclude if 'fill' is explicitly 'none'
-                            if (!fill && !stroke && !style.includes('fill:') && !style.includes('stroke:')) {
+                            if (!fill && !stroke && !/fill:/i.test(style) && !/stroke:/i.test(style)) {
                                 el.setAttribute('fill', targetColor);
                             }
                         });
@@ -275,6 +276,9 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
             {(showConnectionPoints !== false) && Object.entries(item.connectionPoints).map(([key, point]) => {
                 const k = key.toLowerCase();
                 const isInput = k === 'in' || k.startsWith('in');
+                const isEarth = isEarthingPort(item, key);
+                const isNeutralEarth = isNeutralEarthPort(key);
+                const earthColor = theme === 'dark' ? '#22C55E' : '#16A34A';
                 const pointImg = isInput ? inPointImg : outPointImg;
                 const size = 12; // Size of the connection point icon
 
@@ -314,7 +318,26 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
                         />
 
                         {/* Visual Icon */}
-                        {pointImg ? (
+                        {isEarth ? (
+                            <>
+                                {isNeutralEarth && (
+                                    <Circle
+                                        radius={6.5}
+                                        fill="transparent"
+                                        stroke="#FACC15"
+                                        strokeWidth={2}
+                                        listening={false}
+                                    />
+                                )}
+                                <Circle
+                                    radius={4.8}
+                                    fill={earthColor}
+                                    stroke="#FFFFFF"
+                                    strokeWidth={1.3}
+                                    listening={false}
+                                />
+                            </>
+                        ) : pointImg ? (
                             <KonvaImage
                                 image={pointImg}
                                 x={-size / 2}

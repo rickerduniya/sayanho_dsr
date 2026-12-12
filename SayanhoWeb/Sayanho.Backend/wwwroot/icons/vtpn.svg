@@ -24,6 +24,12 @@
     </text>
   </g>
   <line id="Busbar" x1="36" y1="58" x2="200" y2="58" stroke="black" stroke-width="5" />
+  <g id="earth-lugs-group">
+    <line x1="0" y1="56" x2="10" y2="56" stroke="#16a34a" stroke-width="2.2" />
+    <circle cx="5" cy="56" r="3" fill="#16a34a" stroke="#14532d" stroke-width="0.8" />
+    <line x1="210" y1="56" x2="218" y2="56" stroke="#16a34a" stroke-width="2.2" />
+    <circle cx="213" cy="56" r="3" fill="#16a34a" stroke="#14532d" stroke-width="0.8" />
+  </g>
   <g id="outgoing-group">
 
   </g>

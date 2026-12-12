@@ -32,6 +32,18 @@ namespace Sayanho.Core.Logic
                     allItems.AddRange(sheet.CanvasItems);
                     allConnectors.AddRange(sheet.StoredConnectors);
                 }
+
+                var byId = allItems
+                    .Where(i => i != null && !string.IsNullOrEmpty(i.UniqueID))
+                    .GroupBy(i => i.UniqueID)
+                    .ToDictionary(g => g.Key, g => g.First());
+                foreach (var c in allConnectors)
+                {
+                    if (c.SourceItem == null && !string.IsNullOrEmpty(c.SourceItemId) && byId.TryGetValue(c.SourceItemId, out var s))
+                        c.SourceItem = s;
+                    if (c.TargetItem == null && !string.IsNullOrEmpty(c.TargetItemId) && byId.TryGetValue(c.TargetItemId, out var t))
+                        c.TargetItem = t;
+                }
             }
         }
 
@@ -58,8 +70,23 @@ namespace Sayanho.Core.Logic
                 }
             }
 
-            // Find all sources and loads
+            // Find all sources (including standalone substation VCB/Transformer/DG roots if no Source block is present)
             var sources = allItems.Where(item => item.Name == "Source").ToList();
+            if (!sources.Any())
+            {
+                sources = allItems.Where(item =>
+                    (item.Name == "VCB Panel" || item.Name == "Transformer" || item.Name == "DG Set") &&
+                    !allConnectors.Any(c => c.TargetItem == item)
+                ).ToList();
+            }
+            else
+            {
+                var dgSources = allItems.Where(item =>
+                    item.Name == "DG Set" &&
+                    !allConnectors.Any(c => c.TargetItem == item)
+                ).ToList();
+                sources.AddRange(dgSources);
+            }
             
             // Process each source
             foreach (var source in sources)
@@ -83,7 +110,22 @@ namespace Sayanho.Core.Logic
 
                 // Parse voltage value
                 float voltage = 230f; // Default to 230V
-                if (voltageStr.Contains("415"))
+                if (source.Name == "VCB Panel")
+                {
+                    voltage = 11000f;
+                    phaseType = "3-phase";
+                }
+                else if (source.Name == "Transformer" || source.Name == "DG Set")
+                {
+                    voltage = 415f;
+                    phaseType = "3-phase";
+                }
+                else if (voltageStr.Contains("11kV", StringComparison.OrdinalIgnoreCase) || voltageStr.Contains("11000"))
+                {
+                    voltage = 11000f;
+                    phaseType = "3-phase";
+                }
+                else if (voltageStr.Contains("415"))
                 {
                     voltage = 415f;
                 }
@@ -92,8 +134,8 @@ namespace Sayanho.Core.Logic
                     voltage = 440f;
                 }
 
-                // Find all connectors connected to this source
-                var sourceConnectors = allConnectors.Where(c => c.SourceItem == source).ToList();
+                // Find all power connectors connected to this source (skip earthing conductors)
+                var sourceConnectors = allConnectors.Where(c => c.SourceItem == source && !IsEarthingConnector(c)).ToList();
                 
                 // Process each connector from the source
                 foreach (var connector in sourceConnectors)
@@ -220,7 +262,12 @@ namespace Sayanho.Core.Logic
             {
                 return IsSinglePhaseSwitchItem(sourceItem) ? null : "ALL";
             }
-            if (srcName.Contains("VTPN")) return "ALL";
+            if (srcName.Contains("VTPN") || srcName == "DG Set" || srcName == "Transformer" || srcName == "VCB Panel") return "ALL";
+            if (srcName == "UPS")
+            {
+                var cfg = props.GetValueOrDefault("Phase Configuration", "") ?? "";
+                return cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase) ? "ALL" : null;
+            }
             if (srcName == "Source")
             {
                 var type = props.GetValueOrDefault("Type", "") ?? "";
@@ -282,8 +329,20 @@ namespace Sayanho.Core.Logic
             }
         }
 
+        private static bool IsEarthingConnector(Connector c)
+        {
+            if (c == null) return false;
+            if (string.Equals(c.MaterialType, "Earthing", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(c.SourcePointKey) && c.SourcePointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(c.TargetPointKey) && c.TargetPointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (c.SourceItem?.Name is "Earthing" or "Earth Busbar") return true;
+            if (c.TargetItem?.Name is "Earthing" or "Earth Busbar") return true;
+            return false;
+        }
+
         private void TraceAndCalculateCurrent(Connector connector, float voltage, string phaseType, string inheritedPhase = "", HashSet<string> visited = null)
         {
+            if (IsEarthingConnector(connector)) return;
             if (visited == null) visited = new HashSet<string>();
             string edgeKey = GetConnectorKey(connector);
             if (visited.Contains(edgeKey))
@@ -305,22 +364,18 @@ namespace Sayanho.Core.Logic
             // If no inherited phase, determine phase based on source connection
             if (string.IsNullOrEmpty(phase))
             {
-                // If the source item is SPN DB, check if it has an inherited phase, otherwise default to R phase
+                // If the source item is SPN DB, it is single-phase (230V); normalize "ALL" -> R/Y/B
                 if (connector.SourceItem != null && connector.SourceItem.Name == "SPN DB")
                 {
-                    // For outgoing connections from SPN DB, use 230V (single phase)
                     currentVoltage = 230f;
-                    
-                    // Try to find the phase that feeds this SPN DB
+
                     var incomingConnectors = allConnectors.Where(c => c.TargetItem == connector.SourceItem).ToList();
-                    if (incomingConnectors.Any() && incomingConnectors[0].CurrentValues.ContainsKey("Phase"))
+                    string inPhase = incomingConnectors.Any() ? incomingConnectors[0].CurrentValues.GetValueOrDefault("Phase", "") : "";
+                    if (inPhase != "R" && inPhase != "Y" && inPhase != "B")
                     {
-                        phase = incomingConnectors[0].CurrentValues["Phase"];
+                        inPhase = ParseHtpnPointPhase(incomingConnectors.FirstOrDefault()?.SourcePointKey ?? "");
                     }
-                    else
-                    {
-                        phase = "R"; // Default to R phase if not specified
-                    }
+                    phase = (inPhase == "R" || inPhase == "Y" || inPhase == "B") ? inPhase : "R";
                 }
                 // If the source item is HTPN DB, determine the phase based on the connection point
                 else if (connector.SourceItem != null && connector.SourceItem.Name.Contains("HTPN"))
@@ -385,10 +440,32 @@ namespace Sayanho.Core.Logic
                         }
                     }
                 }
-                // For VTPN or other three-phase sources, we'll handle all phases
-                else if (connector.SourceItem != null && (connector.SourceItem.Name.Contains("VTPN")||connector.SourceItem.Name.Contains("Cubical Panel")))
+                // For VTPN, Cubical Panel, Rising Mains, Transformer, VCB Panel, DG Set: three-phase
+                else if (connector.SourceItem != null &&
+                         (connector.SourceItem.Name.Contains("VTPN") ||
+                          connector.SourceItem.Name.Contains("Cubical Panel") ||
+                          connector.SourceItem.Name.Contains("Rising Mains") ||
+                          connector.SourceItem.Name.Contains("Transformer") ||
+                          connector.SourceItem.Name.Contains("VCB Panel") ||
+                          connector.SourceItem.Name == "DG Set"))
                 {
                     phase = "ALL";
+                }
+                else if (connector.SourceItem != null && connector.SourceItem.Name == "UPS")
+                {
+                    var cfg = connector.SourceItem.Properties?.FirstOrDefault()?.GetValueOrDefault("Phase Configuration", "") ?? "";
+                    if (cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase))
+                    {
+                        currentVoltage = 415f;
+                        phase = "ALL";
+                    }
+                    else
+                    {
+                        currentVoltage = 230f;
+                        var incomingConnectors = allConnectors.Where(c => c.TargetItem == connector.SourceItem).ToList();
+                        var inPhase = incomingConnectors.Any() ? incomingConnectors[0].CurrentValues.GetValueOrDefault("Phase", "") : "";
+                        phase = (inPhase == "R" || inPhase == "Y" || inPhase == "B") ? inPhase : "R";
+                    }
                 }
                 // For Source items, determine phase based on the Type property
                 else if (connector.SourceItem != null && connector.SourceItem.Name == "Source")
@@ -429,14 +506,35 @@ namespace Sayanho.Core.Logic
             // Store the phase information in the connector CurrentValues
             connector.CurrentValues["Phase"] = phase;
             
-            // Check if target is a load with power value
-            if (targetItem.Properties != null && 
-                targetItem.Properties.Any() && 
-                targetItem.Properties.First().ContainsKey("Power"))
+            // Check if target is an APFC capacitor bank (branch current from kVAR rating)
+            if (targetItem.Name == "APFC Panel" &&
+                targetItem.Properties != null &&
+                targetItem.Properties.Any())
             {
-                // Get power value
-                string powerStr = targetItem.Properties.First()["Power"];
-                if (float.TryParse(powerStr.Split(' ')[0], out float power))
+                string capStr = targetItem.Properties.First().GetValueOrDefault("Capacity", "50 kVAR");
+                string capNum = new string(capStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
+                if (float.TryParse(capNum, out float kvar) && kvar > 0)
+                {
+                    float lineVoltage = currentVoltage >= 380f ? currentVoltage : 415f;
+                    float capCurrent = (float)(kvar * 1000.0 / (1.7320508 * lineVoltage));
+                    connector.CurrentValues["Current"] = $"{capCurrent:F2} A";
+                    connector.CurrentValues["R_Current"] = $"{capCurrent:F2} A";
+                    connector.CurrentValues["Y_Current"] = $"{capCurrent:F2} A";
+                    connector.CurrentValues["B_Current"] = $"{capCurrent:F2} A";
+                    CalculateVoltageDropForConnector(connector, capCurrent, lineVoltage);
+                }
+            }
+            // Check if target is a load with power value (or fan/light spec containing wattage like "52W, 1200mm")
+            else if (targetItem.Properties != null && 
+                targetItem.Properties.Any() && 
+                (targetItem.Properties.First().ContainsKey("Power") || targetItem.Properties.First().ContainsKey("Power / Sweep")))
+            {
+                var pDict = targetItem.Properties.First();
+                string powerStr = pDict.GetValueOrDefault("Power / Sweep", "");
+                if (string.IsNullOrWhiteSpace(powerStr) || !System.Text.RegularExpressions.Regex.IsMatch(powerStr, @"\d"))
+                    powerStr = pDict.GetValueOrDefault("Power", "");
+                var pm = System.Text.RegularExpressions.Regex.Match(powerStr, @"(\d+(?:\.\d+)?)");
+                if (pm.Success && float.TryParse(pm.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float power))
                 {
                     // Get diversification factor based on load type
                     double diversificationFactor = 1.0; // Default value
@@ -447,8 +545,11 @@ namespace Sayanho.Core.Logic
                     // Apply diversification factor from settings
                     diversificationFactor = ApplicationSettings.GetDiversificationFactor(loadType);
                     
-                    // Calculate current using I = P/V with the correct voltage and diversification factor
-                    float current = (float)(power * diversificationFactor / currentVoltage);
+                    // Calculate line current (3-phase balanced I = P/(sqrt(3)*V) when 415V ALL, else I = P/V)
+                    bool isThreePhaseBalancedLoad = phase == "ALL" && currentVoltage >= 380f;
+                    float current = isThreePhaseBalancedLoad
+                        ? (float)(power * diversificationFactor / (1.7320508 * currentVoltage))
+                        : (float)(power * diversificationFactor / currentVoltage);
                     
                     // Store current value in connector properties
                     connector.CurrentValues["Current"] = $"{current:F2} A";
@@ -484,8 +585,7 @@ namespace Sayanho.Core.Logic
                     }
                     else if (phase == "ALL")
                     {
-                        // For three-phase balanced loads, divide by 3
-                        float phaseCurrentValue = current / 3;
+                        float phaseCurrentValue = isThreePhaseBalancedLoad ? current : current / 3;
                         connector.CurrentValues["R_Current"] = $"{phaseCurrentValue:F2} A";
                         connector.CurrentValues["Y_Current"] = $"{phaseCurrentValue:F2} A";
                         connector.CurrentValues["B_Current"] = $"{phaseCurrentValue:F2} A";
@@ -552,8 +652,8 @@ namespace Sayanho.Core.Logic
             }
             else
             {
-                // Find all outgoing connectors from this item
-                var outgoingConnectors = allConnectors.Where(c => c.SourceItem == targetItem).ToList();
+                // Find all outgoing power connectors from this item (ignore earthing links)
+                var outgoingConnectors = allConnectors.Where(c => c.SourceItem == targetItem && !IsEarthingConnector(c)).ToList();
                 
                 // If there are outgoing connectors, trace them
                 if (outgoingConnectors.Any())
@@ -728,9 +828,12 @@ namespace Sayanho.Core.Logic
                     }
                     else if (targetItem.Name != null && targetItem.Name == "SPN DB")
                     {
-                        // For SPN DB, process each outgoing connector
-                        // The phase is inherited from the incoming connection
-                        string spnPhase = phase;
+                        // SPN DB is strictly single-phase (230V). If fed from a 3-phase feeder ("ALL"), map to a single phase.
+                        string spnPhase = (phase == "R" || phase == "Y" || phase == "B")
+                            ? phase
+                            : (ParseHtpnPointPhase(connector.SourcePointKey ?? "") is string p && !string.IsNullOrEmpty(p) ? p : "R");
+                        phase = spnPhase;
+                        connector.CurrentValues["Phase"] = spnPhase;
                         
                         foreach (var outConnector in outgoingConnectors)
                         {
@@ -925,6 +1028,67 @@ namespace Sayanho.Core.Logic
                             }
                         }
                     }
+                    // Handle Transformer step-down (11kV HT primary <- 415V LT secondary) & VCB Panel
+                    else if (targetItem.Name != null && targetItem.Name.Contains("Transformer"))
+                    {
+                        foreach (var outConnector in outgoingConnectors)
+                        {
+                            // Transformer LT secondary is 415V 3-phase
+                            TraceAndCalculateCurrent(outConnector, 415f, "3-phase", "ALL", visited);
+                            if (outConnector.CurrentValues.ContainsKey("Current") &&
+                                float.TryParse(outConnector.CurrentValues["Current"].Split(' ')[0], out float ltBranchCurrent))
+                            {
+                                totalCurrent += ltBranchCurrent;
+                            }
+                            if (outConnector.CurrentValues.ContainsKey("R_Current") &&
+                                float.TryParse(outConnector.CurrentValues["R_Current"].Split(' ')[0], out float rBranchCurrent))
+                                rPhaseCurrent += rBranchCurrent;
+                            if (outConnector.CurrentValues.ContainsKey("Y_Current") &&
+                                float.TryParse(outConnector.CurrentValues["Y_Current"].Split(' ')[0], out float yBranchCurrent))
+                                yPhaseCurrent += yBranchCurrent;
+                            if (outConnector.CurrentValues.ContainsKey("B_Current") &&
+                                float.TryParse(outConnector.CurrentValues["B_Current"].Split(' ')[0], out float bBranchCurrent))
+                                bPhaseCurrent += bBranchCurrent;
+                        }
+
+                        // Scale HT incoming side current when upstream voltage >= 3300V (e.g., 11 kV VCB feeder)
+                        if (currentVoltage >= 3300f && totalCurrent > 0)
+                        {
+                            float ratio = 415f / currentVoltage;
+                            totalCurrent *= ratio;
+                            rPhaseCurrent *= ratio;
+                            yPhaseCurrent *= ratio;
+                            bPhaseCurrent *= ratio;
+                        }
+                    }
+                    else if (targetItem.Name != null && targetItem.Name.Contains("Rising Mains"))
+                    {
+                        foreach (var outConnector in outgoingConnectors)
+                        {
+                            float tapVoltage = 415f;
+                            string tapPhase = "ALL";
+                            string pole = targetItem.Properties?.FirstOrDefault()?.GetValueOrDefault("Pole", "") ?? "";
+                            if (pole.StartsWith("SP", StringComparison.OrdinalIgnoreCase) || pole.StartsWith("DP", StringComparison.OrdinalIgnoreCase))
+                            {
+                                tapVoltage = 230f;
+                                tapPhase = string.IsNullOrEmpty(phase) || phase == "ALL" ? "R" : phase;
+                            }
+                            TraceAndCalculateCurrent(outConnector, tapVoltage, phaseType, tapPhase, visited);
+
+                            if (outConnector.CurrentValues.ContainsKey("Current") &&
+                                float.TryParse(outConnector.CurrentValues["Current"].Split(' ')[0], out float branchCurrent))
+                                totalCurrent += branchCurrent;
+                            if (outConnector.CurrentValues.ContainsKey("R_Current") &&
+                                float.TryParse(outConnector.CurrentValues["R_Current"].Split(' ')[0], out float rBranchCurrent))
+                                rPhaseCurrent += rBranchCurrent;
+                            if (outConnector.CurrentValues.ContainsKey("Y_Current") &&
+                                float.TryParse(outConnector.CurrentValues["Y_Current"].Split(' ')[0], out float yBranchCurrent))
+                                yPhaseCurrent += yBranchCurrent;
+                            if (outConnector.CurrentValues.ContainsKey("B_Current") &&
+                                float.TryParse(outConnector.CurrentValues["B_Current"].Split(' ')[0], out float bBranchCurrent))
+                                bPhaseCurrent += bBranchCurrent;
+                        }
+                    }
                     // Handle Main Switch and Change Over Switch
                     else if (targetItem.Name != null && 
                             (targetItem.Name == "Main Switch" || targetItem.Name == "Change Over Switch"))
@@ -1009,6 +1173,32 @@ namespace Sayanho.Core.Logic
                             }
                         }
                     }
+                    else if (targetItem.Name == "UPS")
+                    {
+                        string cfg = targetItem.Properties?.FirstOrDefault()?.GetValueOrDefault("Phase Configuration", "") ?? "";
+                        bool threePhOut = cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase);
+                        float outV = threePhOut ? 415f : 230f;
+                        string outPhase = threePhOut ? "ALL" : (string.IsNullOrEmpty(phase) || phase == "ALL" ? "R" : phase);
+                        float scale = (currentVoltage > 0 && outV != currentVoltage) ? (outV / currentVoltage) : 1f;
+
+                        foreach (var outConnector in outgoingConnectors)
+                        {
+                            TraceAndCalculateCurrent(outConnector, outV, threePhOut ? "3-phase" : "1-phase", outPhase, visited);
+
+                            if (outConnector.CurrentValues.ContainsKey("Current") &&
+                                float.TryParse(outConnector.CurrentValues["Current"].Split(' ')[0], out float branchCurrent))
+                                totalCurrent += branchCurrent * scale;
+                            if (outConnector.CurrentValues.ContainsKey("R_Current") &&
+                                float.TryParse(outConnector.CurrentValues["R_Current"].Split(' ')[0], out float rBranchCurrent))
+                                rPhaseCurrent += rBranchCurrent * scale;
+                            if (outConnector.CurrentValues.ContainsKey("Y_Current") &&
+                                float.TryParse(outConnector.CurrentValues["Y_Current"].Split(' ')[0], out float yBranchCurrent))
+                                yPhaseCurrent += yBranchCurrent * scale;
+                            if (outConnector.CurrentValues.ContainsKey("B_Current") &&
+                                float.TryParse(outConnector.CurrentValues["B_Current"].Split(' ')[0], out float bBranchCurrent))
+                                bPhaseCurrent += bBranchCurrent * scale;
+                        }
+                    }
                     else
                     {
                         // Handle any other type of component not specifically handled above
@@ -1074,7 +1264,7 @@ namespace Sayanho.Core.Logic
 
         private void CalculateVoltageDropForConnector(Connector connector, float current, float systemVoltage)
         {
-            if (connector.Properties == null || !connector.Properties.Any() || connector.Length <= 0)
+            if (IsEarthingConnector(connector) || connector.Properties == null || !connector.Properties.Any() || connector.Length <= 0)
                 return;
 
             try
@@ -1126,6 +1316,108 @@ namespace Sayanho.Core.Logic
             var sKey = c.SourcePointKey ?? "";
             var tKey = c.TargetPointKey ?? "";
             return $"{sId}:{sKey}->{tId}:{tKey}";
+        }
+
+        /// <summary>
+        /// Applies IS 3961 / IS 732:2019 ambient temperature and grouping derating factors to base cable/wire ampacity.
+        /// </summary>
+        public static double ApplyDeratingFactor(
+            double baseAmpacity,
+            double ambientTempC = 40.0,
+            int groupedCircuits = 1,
+            bool laidInGround = false)
+        {
+            if (baseAmpacity <= 0) return 0;
+
+            // Ambient temperature correction factors relative to 30 C air / 30 C ground
+            double kTemp = laidInGround
+                ? (ambientTempC <= 25 ? 1.04 : ambientTempC <= 30 ? 1.00 : ambientTempC <= 35 ? 0.96 : ambientTempC <= 40 ? 0.91 : 0.85)
+                : (ambientTempC <= 30 ? 1.00 : ambientTempC <= 35 ? 0.94 : ambientTempC <= 40 ? 0.87 : ambientTempC <= 45 ? 0.79 : 0.71);
+
+            // Grouping factor (IS 732 Table / BS 7671 bunched in conduit or tray)
+            double kGroup = groupedCircuits <= 1 ? 1.00
+                : groupedCircuits == 2 ? 0.80
+                : groupedCircuits == 3 ? 0.70
+                : groupedCircuits == 4 ? 0.65
+                : groupedCircuits == 5 ? 0.60
+                : 0.57;
+
+            return Math.Round(baseAmpacity * kTemp * kGroup, 2);
+        }
+
+        /// <summary>
+        /// Audits the analyzed network against CPWD DSR 2025 / IS 732:2019 / CEA Safety Regulations.
+        /// </summary>
+        public List<string> RunCpwdComplianceAudit()
+        {
+            var findings = new List<string>();
+
+            // 1. Check Distribution Boards for 30 mA RCCB / ELCB incomer compliance
+            foreach (var db in allItems.Where(i => i.Name == "SPN DB" || i.Name == "HTPN"))
+            {
+                string incomerText = "";
+                if (db.Incomer != null)
+                {
+                    incomerText = string.Join(" ", db.Incomer.Values.Where(v => !string.IsNullOrWhiteSpace(v)));
+                }
+                if (!incomerText.Contains("RCCB", StringComparison.OrdinalIgnoreCase) &&
+                    !incomerText.Contains("RCBO", StringComparison.OrdinalIgnoreCase) &&
+                    !incomerText.Contains("ELCB", StringComparison.OrdinalIgnoreCase))
+                {
+                    findings.Add($"[IS 732 / CEA] {db.Name} ({db.UniqueID}) lacks 30 mA RCCB/RCBO earth leakage protection on incomer.");
+                }
+            }
+
+            // 2. Check 3-phase balance (< 15% phase unbalance on VTPN / HTPN / Cubical Panel incoming feeders)
+            foreach (var conn in allConnectors)
+            {
+                if (conn.CurrentValues == null) continue;
+                string phase = conn.CurrentValues.GetValueOrDefault("Phase", "");
+                if (!string.Equals(phase, "ALL", StringComparison.OrdinalIgnoreCase)) continue;
+
+                static double ParseAmps(string raw)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) return 0;
+                    var parts = raw.Split(' ');
+                    return double.TryParse(parts[0], out var val) ? val : 0;
+                }
+
+                double r = ParseAmps(conn.CurrentValues.GetValueOrDefault("R_Current", "0"));
+                double y = ParseAmps(conn.CurrentValues.GetValueOrDefault("Y_Current", "0"));
+                double b = ParseAmps(conn.CurrentValues.GetValueOrDefault("B_Current", "0"));
+                double maxP = Math.Max(r, Math.Max(y, b));
+                double minP = Math.Min(r, Math.Min(y, b));
+                if (maxP > 5.0 && ((maxP - minP) / maxP) > 0.15)
+                {
+                    double unbalancePct = (maxP - minP) / maxP * 100.0;
+                    findings.Add($"[CPWD Balance] Feeder {conn.SourceItem?.Name} -> {conn.TargetItem?.Name} has {unbalancePct:F1}% R/Y/B phase unbalance (R={r:F1}A, Y={y:F1}A, B={b:F1}A).");
+                }
+            }
+
+            // 3. Check connector voltage drop against IS 732:2019 target category (3% lighting vs 5% power)
+            foreach (var conn in allConnectors)
+            {
+                if (conn.CurrentValues == null) continue;
+                if (!conn.CurrentValues.TryGetValue("VoltageDropPercent", out var vdPctStr)) continue;
+                string clean = new string(vdPctStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
+                if (double.TryParse(clean, out double vdPct))
+                {
+                    double limit = VoltageDropCalculator.GetAllowedVoltageDropPercentage(conn.TargetItem);
+                    if (vdPct > limit)
+                    {
+                        findings.Add($"[IS 732 VD] Segment {conn.SourceItem?.Name} -> {conn.TargetItem?.Name} VD {vdPct:F2}% exceeds {limit:F1}% limit.");
+                    }
+                }
+            }
+
+            // 4. Flag legacy WB PWD "Avg. 5A Switch Board" items
+            int legacySb = allItems.Count(i => i.Name == "Avg. 5A Switch Board");
+            if (legacySb > 0)
+            {
+                findings.Add($"[Migration] Found {legacySb} legacy 'Avg. 5A Switch Board' item(s); replace with CPWD DSR Ch.1 Point Wiring + 6A/16A modular switch boxes.");
+            }
+
+            return findings;
         }
     }
 }

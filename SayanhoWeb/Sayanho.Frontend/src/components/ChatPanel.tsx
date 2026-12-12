@@ -20,7 +20,7 @@ export const ChatPanel = () => {
     } = useStore();
     const activeView = useLayoutStore(state => state.activeView);
     const isLayoutMode = activeView === 'layout';
-    const { colors } = useTheme();
+    const { colors, theme } = useTheme();
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
@@ -151,7 +151,9 @@ export const ChatPanel = () => {
     };
 
     useEffect(() => {
-        scrollToBottom();
+        if (messages.length > 0 || isLoading) {
+            scrollToBottom();
+        }
     }, [messages, isLoading]);
 
     const toolByCallId = React.useMemo(() => {
@@ -228,7 +230,7 @@ export const ChatPanel = () => {
 
     return (
         <div
-            className="fixed sm:right-1.5 inset-x-0 sm:inset-x-auto top-11 bottom-0 sm:bottom-2 sm:w-[360px] max-w-full sm:max-w-[calc(100vw-1.5rem)] rounded-t-2xl sm:rounded-xl shadow-2xl flex flex-col z-50 border transition-all duration-300 ease-in-out"
+            className="fixed sm:right-1.5 inset-x-0 sm:inset-x-auto top-11 bottom-0 sm:bottom-2 sm:w-[360px] max-w-full sm:max-w-[calc(100vw-1.5rem)] rounded-t-2xl sm:rounded-xl shadow-2xl flex flex-col overflow-hidden z-50 border transition-all duration-300 ease-in-out"
             style={{ backgroundColor: colors.panelBackground, borderColor: colors.border }}
         >
             {/* Toast Notification */}
@@ -245,7 +247,7 @@ export const ChatPanel = () => {
             )}
 
             {/* Header */}
-            <div className="p-4 border-b flex justify-between items-center bg-gradient-to-r from-blue-600 to-blue-700 text-white">
+            <div className="p-4 border-b flex justify-between items-center bg-gradient-to-r from-blue-600 to-blue-700 text-white shrink-0">
                 <div className="flex items-center gap-2">
                     <Bot size={20} />
                     <h2 className="font-semibold">AI {isLayoutMode ? 'Layout' : 'Diagram'} Assistant</h2>
@@ -269,28 +271,28 @@ export const ChatPanel = () => {
             </div>
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+            <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 flex flex-col gap-3 custom-scrollbar">
                 {messages.length === 0 && (
-                    <div className="flex flex-col items-center justify-center h-full text-center opacity-60 space-y-4" style={{ color: colors.text }}>
-                        <div className="p-4 rounded-full bg-blue-100 dark:bg-blue-900/30">
-                            <Bot size={40} className="text-blue-600 dark:text-blue-400" />
+                    <div className="flex flex-col items-center my-auto py-1 text-center opacity-70 space-y-2.5" style={{ color: colors.text }}>
+                        <div className="p-2.5 rounded-full bg-blue-100 dark:bg-blue-900/30 shrink-0">
+                            <Bot size={28} className="text-blue-600 dark:text-blue-400" />
                         </div>
                         <div>
-                            <p className="font-medium text-lg">AI {isLayoutMode ? 'Layout' : 'Diagram'} Assistant</p>
-                            <p className="text-sm mt-1">{isLayoutMode ? 'Ask about floor-plan wiring, point switch boards, or load placement.' : 'Ask about your diagram, analyze loads, or add components.'}</p>
+                            <p className="font-medium text-base">AI {isLayoutMode ? 'Layout' : 'Diagram'} Assistant</p>
+                            <p className="text-xs mt-0.5 opacity-80">{isLayoutMode ? 'Ask about CPWD lumen LED grids, BLDC/AC fans, AC tonnage, switch boards, or IS 2189 fire alarm.' : 'Ask about loads, phase balance, commercial equipment, cable sizing, or CPWD DSR 2025 cost estimates.'}</p>
                         </div>
                         <div className="grid grid-cols-1 gap-2 text-xs w-full max-w-xs">
-                            <button onClick={() => setInput(isLayoutMode ? "How should I connect these loads to point switch boards?" : "What's the total load on my diagram?")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
-                                {isLayoutMode ? 'How should I connect these loads to point switch boards?' : "What's the total load on my diagram?"}
+                            <button onClick={() => setInput(isLayoutMode ? "Suggest CPWD lumen-method LED grids and AC tonnage for each room" : "Generate a CPWD DSR 2025 cost estimate summary for my project")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
+                                {isLayoutMode ? 'Suggest CPWD lumen-method LED grids & AC tonnage' : 'Estimate total CPWD DSR 2025 BOQ cost summary'}
                             </button>
-                            <button onClick={() => setInput(isLayoutMode ? "What is the best layout for lighting and fan points?" : "Is my diagram phase balanced?")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
-                                {isLayoutMode ? 'What is the best layout for lighting and fan points?' : 'Is my diagram phase balanced?'}
+                            <button onClick={() => setInput(isLayoutMode ? "Check IS 2189 fire alarm coverage and layout validation" : "Analyze total load, phase balance, and fault levels")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
+                                {isLayoutMode ? 'Audit IS 2189 fire alarm & layout validation' : 'Analyze total load & R/Y/B phase balance'}
                             </button>
-                            <button onClick={() => setInput("Add a ceiling fan to my diagram")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
-                                "Add a ceiling fan to my diagram"
+                            <button onClick={() => setInput(isLayoutMode ? "How should I distribute BLDC Ceiling, Wall, Pedestal & Exhaust fans?" : "Add a BLDC ceiling fan and LED Light to the diagram")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
+                                {isLayoutMode ? 'Fan placement guide (BLDC, Exhaust, Wall, Pedestal)' : 'Add a BLDC Fan and LED Light to my diagram'}
                             </button>
                             <button onClick={() => setInput("What cable size do I need for 25A?")} className="p-2 rounded border hover:bg-black/5 dark:hover:bg-white/5 transition-colors text-left" style={{ borderColor: colors.border }}>
-                                "What cable size do I need for 25A?"
+                                What cable size do I need for 25A?
                             </button>
                         </div>
                     </div>
@@ -315,9 +317,10 @@ export const ChatPanel = () => {
                             <div
                                 className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-sm select-text overflow-hidden ${isUser
                                     ? 'bg-blue-600 text-white rounded-tr-none'
-                                    : 'bg-white dark:bg-gray-800 border rounded-tl-none'
+                                    : 'border rounded-tl-none'
                                     }`}
                                 style={{
+                                    backgroundColor: isUser ? undefined : (theme === 'dark' ? '#1e293b' : '#ffffff'),
                                     borderColor: isUser ? 'transparent' : colors.border,
                                     color: isUser ? 'white' : colors.text,
                                     overflowWrap: 'anywhere',
@@ -392,16 +395,32 @@ export const ChatPanel = () => {
             </div>
 
             {/* Input Area */}
-            <div className="p-4 border-t bg-gray-50 dark:bg-gray-900/50" style={{ borderColor: colors.border }}>
+            <div
+                className="p-4 border-t shrink-0"
+                style={{
+                    borderColor: colors.border,
+                    backgroundColor: theme === 'dark' ? '#0f172a' : '#f8fafc',
+                }}
+            >
                 <div className="flex flex-col gap-2">
                     {/* Toolbar */}
                     <div className="flex items-center gap-2 px-1">
                         <button
                             onClick={() => setIsDbMode(!isDbMode)}
-                            className={`flex items-center gap-1.5 text-xs px-2 py-1 rounded-full transition-colors border ${isDbMode
-                                ? 'bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300 dark:border-blue-800'
-                                : 'bg-transparent text-gray-500 border-transparent hover:bg-gray-100 dark:hover:bg-gray-800'
-                                }`}
+                            className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-full transition-colors border hover:opacity-90"
+                            style={
+                                isDbMode
+                                    ? {
+                                        backgroundColor: theme === 'dark' ? 'rgba(30, 58, 138, 0.45)' : '#dbeafe',
+                                        color: theme === 'dark' ? '#93c5fd' : '#1d4ed8',
+                                        borderColor: theme === 'dark' ? '#1e40af' : '#bfdbfe',
+                                    }
+                                    : {
+                                        backgroundColor: 'transparent',
+                                        color: colors.mutedForeground,
+                                        borderColor: 'transparent',
+                                    }
+                            }
                             title="Toggle to focus on database queries (prices, specs)"
                         >
                             <Database size={12} />
@@ -444,7 +463,13 @@ export const ChatPanel = () => {
                         </div>
                     )}
 
-                    <div className="flex gap-2 items-end bg-white dark:bg-gray-800 border rounded-xl p-2 shadow-sm focus-within:ring-2 focus-within:ring-blue-500/50 transition-all" style={{ borderColor: colors.border }}>
+                    <div
+                        className="flex gap-2 items-end border rounded-xl p-2 shadow-sm focus-within:ring-2 focus-within:ring-blue-500/50 transition-all"
+                        style={{
+                            borderColor: colors.border,
+                            backgroundColor: theme === 'dark' ? '#1e293b' : '#ffffff',
+                        }}
+                    >
 
                         {/* Attachment Buttons */}
                         <div className="flex flex-col gap-1 pb-1">
@@ -476,10 +501,10 @@ export const ChatPanel = () => {
                             value={input}
                             onChange={e => setInput(e.target.value)}
                             onKeyDown={handleKeyDown}
-                            placeholder={isDbMode ? "Ask a database question..." : "Ask about your diagram, use Capture View to show..."}
-                            className="flex-1 bg-transparent resize-none text-sm focus:outline-none max-h-32 py-2 px-1"
-                            style={{ color: colors.text }}
-                            rows={1}
+                            placeholder={isDbMode ? "Ask a database question..." : "Ask about your diagram or capture view..."}
+                            className="flex-1 bg-transparent resize-none text-sm leading-5 focus:outline-none max-h-32 py-1.5 px-1 custom-scrollbar"
+                            style={{ color: colors.text, colorScheme: theme }}
+                            rows={2}
                         />
                         <button
                             onClick={handleSend}

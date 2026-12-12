@@ -37,6 +37,10 @@ import {
     getAreaLabel,
     getDistanceLabelWithUnit
 } from '../utils/LayoutDrawingTools';
+import {
+    calculateLedFixtureGrid,
+    calculateAcTonnageForRoom
+} from '../utils/PlacementGeometry';
 import { RoomType, ROOM_TYPES } from '../types/layout';
 
 const ROOM_TYPES_LIST: RoomType[] = ROOM_TYPES;
@@ -132,6 +136,7 @@ const TextField: React.FC<{
 
     useEffect(() => setDraft(value), [value]);
 
+    const { colors } = useTheme();
     return (
         <input
             type="text"
@@ -151,6 +156,7 @@ const TextField: React.FC<{
                 e.stopPropagation();
             }}
             className="w-full min-w-0 rounded bg-black/10 px-1.5 py-0.5 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-500 dark:bg-white/10"
+            style={{ color: colors.text }}
         />
     );
 };
@@ -291,30 +297,30 @@ export const LayoutInspector: React.FC = () => {
     // Shared action bar
     // -----------------------------------------------------------------------
     const actions = (
-        <div className="flex items-center gap-1 pt-2">
+        <div className="grid grid-cols-3 gap-1 pt-2">
             <button
                 type="button"
                 onClick={() => duplicateSelection()}
-                className="flex flex-1 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] transition-colors hover:bg-black/10 dark:hover:bg-white/10"
+                className="flex items-center justify-center gap-1 rounded px-1 py-1 text-[10px] transition-colors hover:bg-black/10 dark:hover:bg-white/10 min-w-0"
                 title="Duplicate (Ctrl+D)"
             >
-                <Copy size={12} /> Duplicate
+                <Copy size={11} className="shrink-0" /> <span className="truncate">Copy</span>
             </button>
             <button
                 type="button"
                 onClick={() => rotateSelection(90)}
-                className="flex flex-1 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] transition-colors hover:bg-black/10 dark:hover:bg-white/10"
+                className="flex items-center justify-center gap-1 rounded px-1 py-1 text-[10px] transition-colors hover:bg-black/10 dark:hover:bg-white/10 min-w-0"
                 title="Rotate 90°"
             >
-                <RotateCw size={12} /> Rotate
+                <RotateCw size={11} className="shrink-0" /> <span className="truncate">Rotate</span>
             </button>
             <button
                 type="button"
                 onClick={() => deleteSelected()}
-                className="flex flex-1 items-center justify-center gap-1 rounded px-1.5 py-1 text-[10px] text-red-500 transition-colors hover:bg-red-500/10"
+                className="flex items-center justify-center gap-1 rounded px-1 py-1 text-[10px] text-red-500 transition-colors hover:bg-red-500/10 min-w-0"
                 title="Delete (Del)"
             >
-                <Trash2 size={12} /> Delete
+                <Trash2 size={11} className="shrink-0" /> <span className="truncate">Delete</span>
             </button>
         </div>
     );
@@ -439,6 +445,23 @@ export const LayoutInspector: React.FC = () => {
                     <Row label="Corners">
                         <ReadOnlyValue value={String(room.polygon.length)} />
                     </Row>
+                    {(() => {
+                        const ledPlan = calculateLedFixtureGrid(room, ppm, 'led_panel_2x2');
+                        const acPlan = calculateAcTonnageForRoom(room, ppm);
+                        return (
+                            <>
+                                <Row label="Target Lux">
+                                    <ReadOnlyValue value={`${ledPlan.targetLux} lx (IS 3646)`} />
+                                </Row>
+                                <Row label="LED 2x2 Qty">
+                                    <ReadOnlyValue value={`${ledPlan.recommendedCount} nos (${ledPlan.rows}x${ledPlan.cols})`} />
+                                </Row>
+                                <Row label="Est. AC">
+                                    <ReadOnlyValue value={`${acPlan.recommendedTR.toFixed(1)} TR`} />
+                                </Row>
+                            </>
+                        );
+                    })()}
                     {room.detectedName && (
                         <Row label="Detected">
                             <ReadOnlyValue value={room.detectedName} />
@@ -553,6 +576,68 @@ export const LayoutInspector: React.FC = () => {
                                 }))}
                             />
                         </Row>
+                        {(component.type === 'bldc_ceiling_fan' || component.type === 'ac_ceiling_fan' || component.type === 'ceiling_fan_point') && (
+                            <Row label="Fan Motor">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        takeSnapshot();
+                                        const currentW = Number(component.properties?.wattage ?? def?.defaultWattage ?? 35);
+                                        const isBldc = component.type === 'bldc_ceiling_fan' || currentW <= 40;
+                                        updateComponent(component.id, {
+                                            type: isBldc ? 'ac_ceiling_fan' : 'bldc_ceiling_fan',
+                                            properties: {
+                                                ...component.properties,
+                                                wattage: isBldc ? '75' : '35',
+                                                fanMotor: isBldc ? 'Conventional 75W' : 'BLDC 35W (DSR 3.12)'
+                                            }
+                                        });
+                                    }}
+                                    className="w-full rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-500 hover:bg-blue-500/25 transition-colors text-left"
+                                >
+                                    {(component.type === 'bldc_ceiling_fan' || Number(component.properties?.wattage ?? def?.defaultWattage ?? 35) <= 40)
+                                        ? 'BLDC 35W → Switch 75W'
+                                        : '75W → Switch BLDC 35W'}
+                                </button>
+                            </Row>
+                        )}
+                        {(component.type === 'split_ac' || component.type === 'cassette_ac') && (
+                            <>
+                                <Row label="Cu Piping">
+                                    <NumberField
+                                        value={Number(component.properties?.cuPipingMeters ?? 5)}
+                                        min={0}
+                                        step={0.5}
+                                        suffix="m"
+                                        onCommit={withSnapshot((next: number) => updateComponent(component.id, {
+                                            properties: { ...component.properties, cuPipingMeters: String(next) }
+                                        }))}
+                                    />
+                                </Row>
+                                <Row label="Drain Pipe">
+                                    <NumberField
+                                        value={Number(component.properties?.drainPipeMeters ?? 5)}
+                                        min={0}
+                                        step={0.5}
+                                        suffix="m"
+                                        onCommit={withSnapshot((next: number) => updateComponent(component.id, {
+                                            properties: { ...component.properties, drainPipeMeters: String(next) }
+                                        }))}
+                                    />
+                                </Row>
+                                <Row label="FRLS Cable">
+                                    <NumberField
+                                        value={Number(component.properties?.interconnectCableMeters ?? 6)}
+                                        min={0}
+                                        step={0.5}
+                                        suffix="m"
+                                        onCommit={withSnapshot((next: number) => updateComponent(component.id, {
+                                            properties: { ...component.properties, interconnectCableMeters: String(next) }
+                                        }))}
+                                    />
+                                </Row>
+                            </>
+                        )}
                         <Row label="Position">
                             <ReadOnlyValue value={`${Math.round(component.position.x)}, ${Math.round(component.position.y)}`} />
                         </Row>

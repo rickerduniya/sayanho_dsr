@@ -185,3 +185,26 @@ State the schedule explicitly, e.g.
 > Y 3.9 kW / B 4.1 kW. No VTPN needed.
 
 The user needs to be able to check your arithmetic.
+
+
+---
+
+## CPWD Commercial, Institutional & Substation Extensions (DSR 2025 / Dept SoR 2026)
+
+When designing commercial, institutional, multi-storey, or substation schemes (also load `cpwd-commercial-systems`):
+
+| Equipment / Panel | Role & Sizing Guideline | Typical Placement |
+|---|---|---|
+| `LT Cubical Panel` | Main LV switchboard fed by `Transformer` and/or standby `DG Set` via `Change Over Switch`. Use for multi-DB commercial loads, `Lifts`, and `APFC Panel`. | `substation_room` / Main electrical room |
+| `VCB Panel` + `Transformer` | 11 kV HT switchgear (`VCB Panel`) feeding Oil/Dry-Type `Transformer`. Connect `earth_neutral` → Neutral `Earthing` (`Cu Strip`) and `earth_left`/`earth_right` → `Earth Busbar`/`Earthing` (`GI/Cu Strip`). | `substation_room` |
+| `Rising Mains` | Vertical 3-phase copper/aluminium busbar riser (`Length` in m) in multi-storey shafts (`electrical_shaft`), providing floor tap-offs `out1`..`out4` to floor VTPN/HTPN DBs. | `electrical_shaft` |
+| `Busbar Chamber` | Horizontal 2-bar (1-Ph) or 4-bar (3-Ph) chamber distributing to adjacent switchboards or multiple DBs when an `LT Cubical Panel` is not used. | Corridor / panel room |
+| `DG Set` + `Change Over Switch` | Standby generator sized at ~80% diversity of essential + fire/lift loads. Wire `DG Set (out)` → standby input of `Change Over Switch` (`415 V` TPN/FP), whose output feeds the main panel/VTPN. | Outdoor pad / `substation_room` |
+| `APFC Panel` | Automatic capacitor bank (~20–30% kVAR of connected inductive/motor load). Tapped from dedicated 3-phase outgoing way on `LT Cubical Panel` / `Main Switch`. | Near `LT Cubical Panel` |
+| `UPS` | Online double-conversion clean power (`1-phase` 1–5 kVA, `3-phase` ≥ 10 kVA). Feeds critical `server_it_room` outlets, IT workstations, and `Fire Alarm System` FACP. | `server_it_room` / UPS corner |
+| `Lifts` | Dedicated 3-phase (`415 V`) passenger/goods lift machine load (`Phase = ALL`). Must be fed directly from a TP outgoing feeder on `LT Cubical Panel` or `VTPN` — never `SPN DB` or `HTPN`. | Lift shaft / machine zone (`staircase` / core) |
+| `Main Switch` / `MCCB` / `RCCB` / `MCB` | Modular protection devices inserted in-line on incomer/sub-main feeders (`in` → `out`, or `1-Ph` / `3-Ph` per DB configuration). | Utility / panel room |
+| `Earthing`, `Earth Busbar` & `Lightning Conductor` | Plate/pipe earthing stations (`Earthing`) wired to `Transformer`/`DG Set` (`earth_neutral` system + `earth_left`/`earth_right` body) and panels/DBs (directly or via `Earth Busbar` 50x5mm Cu); roof `Lightning Conductor` LPS to earth pit. | External earth pits / roof |
+| `Cable Tray` | Ladder or perforated GI tray (`Width` in mm) placed along corridors and `electrical_shaft` for carrying multiple sub-main cables cleanly. | Corridor / `electrical_shaft` |
+| `Pole Erection` | Swaged/octagonal street lighting pole with LED flood/street luminaire for `outdoor_campus`. | `outdoor_campus` |
+| `Fire Alarm System` | Addressable FACP (`in` 230 V UPS/essential supply, `out1`/`out2` detection loops) + `smoke_detector` / `heat_detector` / `mcp` / `hooter_strobe`. Verify with `layout_validate_fire_alarm`. | `foyer` / corridors / rooms |

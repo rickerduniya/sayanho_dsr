@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import { CanvasSheet, CanvasItem, Connector, CanvasSheetState } from '../types';
+import { CanvasSheet, CanvasItem, Connector, MaterialType, CanvasSheetState } from '../types';
 import { NetworkAnalyzer } from '../utils/NetworkAnalyzer';
 import { getItemDefinition } from '../utils/DefaultRulesEngine';
 import { LOAD_ITEM_DEFAULTS } from '../utils/DefaultRulesEngine';
 import { ConnectorUtils } from '../utils/ConnectorUtils';
-import { findIncompatibleConnectorsForItem, validateConnectionPhase } from '../utils/PhaseCompatibility';
+import { findIncompatibleConnectorsForItem, isEarthingItem, isEarthingPort, normalizeEarthingDirection, validateConnectionPhase } from '../utils/PhaseCompatibility';
 import { useLayoutStore } from './useLayoutStore';
 
 interface StoreState {
@@ -91,6 +91,9 @@ interface StoreState {
     // Settings
     showCurrentValues: boolean;
     toggleShowCurrentValues: () => void;
+    showEarthing: boolean;
+    toggleShowEarthing: () => void;
+    setShowEarthing: (value: boolean) => void;
     settings: {
         maxVoltageDropPercentage: number;
         safetyMarginPercentage: number;
@@ -802,7 +805,7 @@ export const useStore = create<StoreState>((set, get) => ({
 
     selectItem: (id, multi = false, openPanel = true) => set((state) => {
         if (id === null) {
-            return { selectedItemIds: [], isPropertiesPanelOpen: false };
+            return { selectedItemIds: [], isPropertiesPanelOpen: false, editMode: false };
         }
         if (multi) {
             // Toggle selection
@@ -811,10 +814,11 @@ export const useStore = create<StoreState>((set, get) => ({
                 selectedItemIds: alreadySelected
                     ? state.selectedItemIds.filter(sid => sid !== id)
                     : [...state.selectedItemIds, id],
-                isPropertiesPanelOpen: false // Always close panel on multi-select
+                isPropertiesPanelOpen: false, // Always close panel on multi-select
+                editMode: false
             };
         }
-        return { selectedItemIds: [id], isPropertiesPanelOpen: openPanel };
+        return { selectedItemIds: [id], isPropertiesPanelOpen: openPanel, editMode: false };
     }),
 
     selectAll: () => set((state) => {
@@ -823,7 +827,7 @@ export const useStore = create<StoreState>((set, get) => ({
         return { selectedItemIds: activeSheet.canvasItems.map(i => i.uniqueID) };
     }),
 
-    clearSelection: () => set({ selectedItemIds: [], isPropertiesPanelOpen: false }),
+    clearSelection: () => set({ selectedItemIds: [], isPropertiesPanelOpen: false, editMode: false }),
 
     addConnector: (connector, sheetId) => {
         const targetSheetId = sheetId ?? get().activeSheetId;
@@ -859,7 +863,7 @@ export const useStore = create<StoreState>((set, get) => ({
             if (!item || !pointKey) return 'other';
             const k = pointKey.toLowerCase();
             if (k === 'in' || k.startsWith('in')) return 'in';
-            if (k === 'out' || k.startsWith('out')) return 'out';
+            if (k === 'out' || k.startsWith('out') || k === 'earth') return 'out';
             if (item.name === 'Portal' && k === 'port') {
                 const meta = (item.properties?.[0] || {}) as Record<string, string>;
                 const dir = (meta['Direction'] || meta['direction'] || '').toLowerCase();
@@ -872,7 +876,32 @@ export const useStore = create<StoreState>((set, get) => ({
         const sType = classify(finalConnector.sourceItem, finalConnector.sourcePointKey);
         const tType = classify(finalConnector.targetItem, finalConnector.targetPointKey);
 
-        if (sType === 'in' && tType === 'out') {
+        const srcIsEarth = isEarthingPort(finalConnector.sourceItem, finalConnector.sourcePointKey);
+        const dstIsEarth = isEarthingPort(finalConnector.targetItem, finalConnector.targetPointKey);
+        const isLpsToEarth =
+            (finalConnector.sourceItem?.name === 'Lightning Conductor' && isEarthingItem(finalConnector.targetItem)) ||
+            (isEarthingItem(finalConnector.sourceItem) && finalConnector.targetItem?.name === 'Lightning Conductor');
+
+        if (srcIsEarth || dstIsEarth || finalConnector.materialType === 'Earthing') {
+            if (!((srcIsEarth && dstIsEarth) || isLpsToEarth)) {
+                console.warn('[CONNECT] Dropped mixed power/earthing connector.', {
+                    sourceItemId: finalConnector.sourceItem?.uniqueID,
+                    sourceKey: finalConnector.sourcePointKey,
+                    targetItemId: finalConnector.targetItem?.uniqueID,
+                    targetKey: finalConnector.targetPointKey
+                });
+                return;
+            }
+            const normalized = normalizeEarthingDirection(
+                { item: finalConnector.sourceItem, pointKey: finalConnector.sourcePointKey },
+                { item: finalConnector.targetItem, pointKey: finalConnector.targetPointKey }
+            );
+            finalConnector.sourceItem = normalized.source.item;
+            finalConnector.sourcePointKey = normalized.source.pointKey;
+            finalConnector.targetItem = normalized.target.item;
+            finalConnector.targetPointKey = normalized.target.pointKey;
+            finalConnector.materialType = 'Earthing';
+        } else if (sType === 'in' && tType === 'out') {
             const tempItem = finalConnector.sourceItem;
             finalConnector.sourceItem = finalConnector.targetItem;
             finalConnector.targetItem = tempItem;
@@ -980,7 +1009,8 @@ export const useStore = create<StoreState>((set, get) => ({
         return {
             selectedConnectorIndices: indices,
             isPropertiesPanelOpen: indices.length === 1 && openPanel,
-            selectedItemIds: []
+            selectedItemIds: [],
+            editMode: false
         };
     }),
 
@@ -1217,7 +1247,7 @@ export const useStore = create<StoreState>((set, get) => ({
                     properties: { ...copiedConnectorProperties },
                     alternativeCompany1: copiedAlternativeCompany1,
                     alternativeCompany2: copiedAlternativeCompany2,
-                    materialType: copiedMaterialType as "Cable" | "Wiring"
+                    materialType: (copiedMaterialType || c.materialType || 'Cable') as MaterialType
                 } : c)
             } : s)
         }));
@@ -1305,12 +1335,25 @@ export const useStore = create<StoreState>((set, get) => ({
     })(),
 
     // --- Settings ---
-    showCurrentValues: localStorage.getItem('showCurrentValues') !== 'false', // Default to true
+    showCurrentValues: typeof localStorage === 'undefined' ? true : localStorage.getItem('showCurrentValues') !== 'false', // Default to true
 
     toggleShowCurrentValues: () => {
         const newValue = !get().showCurrentValues;
-        localStorage.setItem('showCurrentValues', String(newValue));
+        if (typeof localStorage !== 'undefined') localStorage.setItem('showCurrentValues', String(newValue));
         set({ showCurrentValues: newValue });
+    },
+
+    showEarthing: typeof localStorage === 'undefined' ? true : localStorage.getItem('showEarthing') !== 'false', // Default to true
+
+    toggleShowEarthing: () => {
+        const newValue = !get().showEarthing;
+        if (typeof localStorage !== 'undefined') localStorage.setItem('showEarthing', String(newValue));
+        set({ showEarthing: newValue });
+    },
+
+    setShowEarthing: (value: boolean) => {
+        if (typeof localStorage !== 'undefined') localStorage.setItem('showEarthing', String(value));
+        set({ showEarthing: value });
     },
 
     // --- Portal/Nets ---

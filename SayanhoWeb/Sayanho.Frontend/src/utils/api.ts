@@ -1,7 +1,8 @@
 import { apiTracer } from './apiTracer';
 import { CacheService } from '../services/CacheService';
+import { API_URL } from '../config/api';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'https://sayanho-g22t.onrender.com/api';
+const API_BASE_URL = API_URL;
 
 export interface PropertyResponse {
     properties: Record<string, string>[];
@@ -10,6 +11,7 @@ export interface PropertyResponse {
 }
 
 let __fetchReqId = 10000; // Start from 10000 to distinguish from axios requests
+const inFlightPropertyFetches = new Map<string, Promise<PropertyResponse>>();
 
 export const fetchProperties = async (itemName: string): Promise<PropertyResponse> => {
     // Check Cache
@@ -17,6 +19,10 @@ export const fetchProperties = async (itemName: string): Promise<PropertyRespons
     const cached = CacheService.get<PropertyResponse>(cacheKey);
     if (cached) return cached;
 
+    const existing = inFlightPropertyFetches.get(cacheKey);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<PropertyResponse> => {
     const reqId = ++__fetchReqId;
     const url = `${API_BASE_URL}/properties/${encodeURIComponent(itemName)}`;
     const startTime = performance.now();
@@ -78,5 +84,13 @@ export const fetchProperties = async (itemName: string): Promise<PropertyRespons
 
         console.error('Error fetching properties:', error);
         throw error;
+    }
+    })();
+
+    inFlightPropertyFetches.set(cacheKey, promise);
+    try {
+        return await promise;
+    } finally {
+        inFlightPropertyFetches.delete(cacheKey);
     }
 };

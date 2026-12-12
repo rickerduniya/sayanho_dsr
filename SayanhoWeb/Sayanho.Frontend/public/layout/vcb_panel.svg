@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="100" viewBox="0 0 120 100">
+  <rect x="4" y="4" width="112" height="92" fill="#fff" stroke="#000" stroke-width="3"/>
+  <rect x="14" y="14" width="92" height="72" fill="none" stroke="#000" stroke-width="2"/>
+  <line x1="28" y1="28" x2="92" y2="72" stroke="#000" stroke-width="2.5"/>
+  <line x1="92" y1="28" x2="28" y2="72" stroke="#000" stroke-width="2.5"/>
+  <rect x="44" y="38" width="32" height="24" fill="#fff" stroke="#000" stroke-width="2"/>
+  <text x="60" y="54" text-anchor="middle" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#000">VCB</text>
+</svg>

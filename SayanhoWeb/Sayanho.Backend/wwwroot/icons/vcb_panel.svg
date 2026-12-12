@@ -1,0 +1,18 @@
+<svg width="140" height="140" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 140">
+  <rect x="6" y="14" width="128" height="112" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="70" y1="0" x2="70" y2="28" stroke="black" stroke-width="3"/>
+  <line x1="62" y1="28" x2="78" y2="28" stroke="black" stroke-width="2.5"/>
+  <rect x="48" y="34" width="44" height="40" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="56" y1="42" x2="84" y2="66" stroke="black" stroke-width="2.5"/>
+  <line x1="84" y1="42" x2="56" y2="66" stroke="black" stroke-width="2.5"/>
+  <line x1="70" y1="74" x2="70" y2="96" stroke="black" stroke-width="3"/>
+  <line x1="28" y1="96" x2="112" y2="96" stroke="black" stroke-width="4"/>
+  <line x1="40" y1="96" x2="40" y2="140" stroke="black" stroke-width="3"/>
+  <line x1="100" y1="96" x2="100" y2="140" stroke="black" stroke-width="3"/>
+  <line x1="0" y1="70" x2="6" y2="70" stroke="#16a34a" stroke-width="2.5"/>
+  <line x1="134" y1="70" x2="140" y2="70" stroke="#16a34a" stroke-width="2.5"/>
+  <text x="9" y="73" font-family="Arial" font-size="8" font-weight="bold" fill="#16a34a">E</text>
+  <text x="124" y="73" font-family="Arial" font-size="8" font-weight="bold" fill="#16a34a">E</text>
+  <text x="14" y="32" font-family="Arial" font-size="11" font-weight="bold" fill="black">VCB</text>
+  <text id="Rating" x="14" y="46" font-family="Arial" font-size="10" fill="black">11kV 800A</text>
+</svg>

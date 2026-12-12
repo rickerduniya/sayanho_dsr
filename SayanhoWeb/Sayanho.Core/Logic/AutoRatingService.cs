@@ -262,6 +262,21 @@ namespace Sayanho.Core.Logic
                     LogProcess("Step 5: Voltage Drop check is disabled in settings, skipping cumulative VD analysis.");
                 }
 
+                // Step 7: CPWD DSR 2025 / IS 732 Compliance Audit
+                var auditFindings = networkAnalyzer.RunCpwdComplianceAudit();
+                if (auditFindings.Any())
+                {
+                    LogProcess($"CPWD Compliance Audit ({auditFindings.Count} advisories):");
+                    foreach (var finding in auditFindings)
+                    {
+                        LogProcess($"  ! {finding}");
+                    }
+                }
+                else
+                {
+                    LogProcess("CPWD Compliance Audit: 0 issues detected.");
+                }
+
                 LogProcess("Auto-rating completed successfully.");
             }
             catch (Exception ex)
@@ -318,6 +333,13 @@ namespace Sayanho.Core.Logic
             // We can reuse DiscoverVoltagePaths logic but just check if ANY path is found
             
             var sources = allItems.Where(i => i.Name == "Source").ToList();
+            if (!sources.Any())
+            {
+                sources = allItems.Where(i =>
+                    (i.Name == "VCB Panel" || i.Name == "Transformer" || i.Name == "DG Set") &&
+                    !allConnectors.Any(c => c.TargetItem == i)
+                ).ToList();
+            }
             if (!sources.Any())
             {
                  LogProcess("Validation Failed: No 'Source' item found.");
@@ -425,13 +447,15 @@ namespace Sayanho.Core.Logic
                             double bCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"));
 
                             double connectorMaxCurrent = Math.Max(rCurrent, Math.Max(yCurrent, bCurrent));
+                            if (connectorMaxCurrent <= 0)
+                                connectorMaxCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
                             maxCurrent = Math.Max(maxCurrent, connectorMaxCurrent);
                         }
                     }
                 }
                 else
                 {
-                    // For other components (Main Switch, Change Over Switch), use all connected connectors
+                    // For other components (Main Switch, Change Over Switch, Transformer, VCB Panel), use all connected connectors
                     var connectedConnectors = allConnectors.Where(c => 
                         c.SourceItem == item || c.TargetItem == item).ToList();
 
@@ -445,6 +469,8 @@ namespace Sayanho.Core.Logic
                             double bCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"));
 
                             double connectorMaxCurrent = Math.Max(rCurrent, Math.Max(yCurrent, bCurrent));
+                            if (connectorMaxCurrent <= 0)
+                                connectorMaxCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
                             maxCurrent = Math.Max(maxCurrent, connectorMaxCurrent);
                         }
                     }
@@ -467,8 +493,8 @@ namespace Sayanho.Core.Logic
                 new[] { "MCB", "MCCB", "Switch" }, // Individual switches
                 new[] { "Busbar Chamber" }, // Busbar Chamber
                 new[] { "SPN DB", "HTPN" }, // Distribution boards
-                new[] { "VTPN", "Cubical Panel" }, // Main distribution panels
-                new[] { "Main Switch", "Change Over Switch" } // Main switches
+                new[] { "VTPN", "Cubical Panel", "Rising Mains" }, // Main distribution panels
+                new[] { "Main Switch", "Change Over Switch", "Transformer", "VCB Panel" } // Main switches & substation equipment
             };
 
             foreach (var componentGroup in processOrder)
@@ -539,6 +565,14 @@ namespace Sayanho.Core.Logic
                 else if (component.Name.Contains("Change Over Switch"))
                 {
                     SetChangeOverSwitchRating(component, minimumRating);
+                }
+                else if (component.Name.Contains("Transformer"))
+                {
+                    SetTransformerRating(component, minimumRating);
+                }
+                else if (component.Name.Contains("VCB Panel"))
+                {
+                    SetVcbPanelRating(component, minimumRating);
                 }
 
                 if (component.Name.Contains("Main Switch") || component.Name.Contains("Change Over Switch"))
@@ -685,9 +719,7 @@ namespace Sayanho.Core.Logic
             if (incomerType == "Change Over Switch Open") dbType = "Change Over Switch Open"; // Explicit check just in case
 
             var dbResult = DatabaseLoader.LoadDefaultPropertiesFromDatabase(dbType, 2);
-            var options = dbResult.Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var options = FilterByCompanyBrandNeutral(dbResult.Properties, company);
 
             bool isSfu = incomerType.Contains("Main Switch") || incomerType.Contains("SFU");
             if (!isSfu && !string.IsNullOrEmpty(pole))
@@ -724,9 +756,7 @@ namespace Sayanho.Core.Logic
             string company = properties.GetValueOrDefault($"Incomer{couplerIndex}_Company", ""); 
 
             var dbResult = DatabaseLoader.LoadDefaultPropertiesFromDatabase(type, 2);
-            var options = dbResult.Properties
-                .Where(row => string.IsNullOrEmpty(company) || string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            var options = FilterByCompanyBrandNeutral(dbResult.Properties, company);
 
             options = options.OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue).ToList();
 
@@ -781,9 +811,7 @@ namespace Sayanho.Core.Logic
 
                     // Load DB options
                     var dbResult = DatabaseLoader.LoadDefaultPropertiesFromDatabase(type, 2);
-                    var options = dbResult.Properties
-                        .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
+                    var options = FilterByCompanyBrandNeutral(dbResult.Properties, company);
 
                     // Filter by Pole if applicable
                     // Main Switch Open typically implies TPN, check logic
@@ -860,10 +888,10 @@ namespace Sayanho.Core.Logic
                                             // The DB says "4 way", "8 way". Usually this means TPN ways. 
                                             // Assuming "outX" maps to one way.
 
-            // Load VTPN Board options
-            var vtpnOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("VTPN", 2).Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            // Load VTPN Board options (brand-neutral CPWD DSR support)
+            var vtpnOptions = FilterByCompanyBrandNeutral(
+                DatabaseLoader.LoadDefaultPropertiesFromDatabase("VTPN", 2).Properties,
+                company);
 
             Dictionary<string, string> selectedBoard = null;
 
@@ -906,10 +934,11 @@ namespace Sayanho.Core.Logic
             // Determine VTPN Board Rating (Upper Limit) from the newly set property
             double boardRating = ParseRating(properties.GetValueOrDefault("Current Rating", "0"));
 
-            // Set incomer rating (MCCB)
-            var mccbOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCCB", 2).Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
+            // Set incomer rating (MCCB, brand-neutral CPWD DSR support)
+            var mccbOptions = FilterByCompanyBrandNeutral(
+                    DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCCB", 2).Properties,
+                    company)
+                .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating", "")?.ToString(), out var rating) ? rating : (int)ParseRating(row.GetValueOrDefault("Current Rating", "")))
                 .ToList();
 
             // Filter options based on user requirements:
@@ -959,27 +988,53 @@ namespace Sayanho.Core.Logic
 
             var properties = htpn.Properties.First();
             string company = properties.GetValueOrDefault("Company", "");
+            string incomerDesc = htpn.Incomer != null ? string.Join(" ", htpn.Incomer.Values) : "";
+            bool preferMcb = incomerDesc.Contains("Isolator", StringComparison.OrdinalIgnoreCase) &&
+                             !incomerDesc.Contains("RCCB", StringComparison.OrdinalIgnoreCase);
 
-            // Set incomer rating (MCB - FP)
-            var mcbOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase) &&
-                             row["Pole"]?.ToString() == "FP")
-                .OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
-                .ToList();
-
-            // Filter options for HTPN: 32A <= Rating <= 63A
-            var validOptions = mcbOptions.Where(option => 
+            // CPWD IS 732:2019: default HTPN incomer is 4P 30mA RCCB, with FP MCB fallback
+            Dictionary<string, string>? selectedIncomer = null;
+            if (!preferMcb)
             {
-                double r = ParseRating(option["Current Rating"]?.ToString());
-                return r >= 32 && r <= 63;
-            }).ToList();
+                var rccbOptions = FilterByCompanyBrandNeutral(
+                        DatabaseLoader.LoadDefaultPropertiesFromDatabase("RCCB", 2).Properties,
+                        company)
+                    .Where(row =>
+                    {
+                        string pole = row.GetValueOrDefault("Pole", "");
+                        return pole.Contains("4P", StringComparison.OrdinalIgnoreCase) ||
+                               pole.Contains("FP", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .OrderBy(row => ParseRating(row.GetValueOrDefault("Current Rating", "")))
+                    .Where(row =>
+                    {
+                        double r = ParseRating(row.GetValueOrDefault("Current Rating", ""));
+                        return r >= 25 && r <= 63;
+                    })
+                    .ToList();
+                selectedIncomer = SelectOptimalRating(rccbOptions, minimumRating, "RCCB (4P)");
+            }
 
-            var selectedMCB = SelectOptimalRating(validOptions, minimumRating, "MCB (FP)");
-
-            if (selectedMCB != null)
+            if (selectedIncomer == null)
             {
-                htpn.Incomer = new Dictionary<string, string>(selectedMCB);
-                Console.WriteLine($"HTPN Incomer: Selected {selectedMCB["Current Rating"]} (Required: {minimumRating:F2} A)");
+                var mcbOptions = FilterByCompanyBrandNeutral(
+                        DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB", 2).Properties,
+                        company)
+                    .Where(row => row.GetValueOrDefault("Pole", "") == "FP")
+                    .OrderBy(row => ParseRating(row.GetValueOrDefault("Current Rating", "")))
+                    .Where(row =>
+                    {
+                        double r = ParseRating(row.GetValueOrDefault("Current Rating", ""));
+                        return r >= 32 && r <= 63;
+                    })
+                    .ToList();
+                selectedIncomer = SelectOptimalRating(mcbOptions, minimumRating, "MCB (FP)");
+            }
+
+            if (selectedIncomer != null)
+            {
+                htpn.Incomer = new Dictionary<string, string>(selectedIncomer);
+                Console.WriteLine($"HTPN Incomer: Selected {selectedIncomer.GetValueOrDefault("Current Rating", "")} (Required: {minimumRating:F2} A)");
             }
 
             // Set outgoing ratings (MCB - SP)
@@ -997,26 +1052,46 @@ namespace Sayanho.Core.Logic
             var properties = spndb.Properties.First();
             string company = properties.GetValueOrDefault("Company", "");
 
-            // Set incomer rating (MCB Isolator - DP)
-            var isolatorOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB Isolator", 2).Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase) &&
-                             row["Pole"]?.ToString() == "DP")
-                .OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
+            // CPWD IS 732:2019: SPN DB incomer uses 2P 30mA RCCB (Sheet 29), with MCB Isolator / MCB DP fallback
+            var rccbOptions = FilterByCompanyBrandNeutral(
+                    DatabaseLoader.LoadDefaultPropertiesFromDatabase("RCCB", 2).Properties,
+                    company)
+                .Where(row =>
+                {
+                    string pole = row.GetValueOrDefault("Pole", "");
+                    return pole.Contains("2P", StringComparison.OrdinalIgnoreCase) ||
+                           pole.Contains("DP", StringComparison.OrdinalIgnoreCase);
+                })
+                .OrderBy(row => ParseRating(row.GetValueOrDefault("Current Rating", "")))
+                .Where(row =>
+                {
+                    double r = ParseRating(row.GetValueOrDefault("Current Rating", ""));
+                    return r >= 25 && r <= 63;
+                })
                 .ToList();
 
-            // Filter options for SPN DB: 25A <= Rating <= 40A
-            var validOptions = isolatorOptions.Where(option => 
-            {
-                double r = ParseRating(option["Current Rating"]?.ToString());
-                return r >= 25 && r <= 40;
-            }).ToList();
+            var selectedIncomer = SelectOptimalRating(rccbOptions, minimumRating, "RCCB (2P)");
 
-            var selectedIsolator = SelectOptimalRating(validOptions, minimumRating, "MCB Isolator (DP)");
-
-            if (selectedIsolator != null)
+            if (selectedIncomer == null)
             {
-                spndb.Incomer = new Dictionary<string, string>(selectedIsolator);
-                Console.WriteLine($"SPN DB Incomer: Selected {selectedIsolator["Current Rating"]} (Required: {minimumRating:F2} A)");
+                var isolatorOptions = FilterByCompanyBrandNeutral(
+                        DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCB Isolator", 2).Properties,
+                        company)
+                    .Where(row => row.GetValueOrDefault("Pole", "") == "DP" || row.GetValueOrDefault("Pole", "") == "2P")
+                    .OrderBy(row => ParseRating(row.GetValueOrDefault("Current Rating", "")))
+                    .Where(row =>
+                    {
+                        double r = ParseRating(row.GetValueOrDefault("Current Rating", ""));
+                        return r >= 25 && r <= 63;
+                    })
+                    .ToList();
+                selectedIncomer = SelectOptimalRating(isolatorOptions, minimumRating, "MCB Isolator (DP)");
+            }
+
+            if (selectedIncomer != null)
+            {
+                spndb.Incomer = new Dictionary<string, string>(selectedIncomer);
+                Console.WriteLine($"SPN DB Incomer: Selected {selectedIncomer.GetValueOrDefault("Current Rating", "")} (Required: {minimumRating:F2} A)");
             }
 
             // Set outgoing ratings (MCB - SP)
@@ -1035,19 +1110,12 @@ namespace Sayanho.Core.Logic
 
             string deviceType = "Main Switch";
 
-            var switchOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties
-            .Where(row => 
-            {
-                var allColumns = row.Keys.ToList();
-                var rateIndex = allColumns.IndexOf("Rate");
-                var columnsToCheck = allColumns
-                    .Take(rateIndex == -1 ? allColumns.Count : rateIndex)
-                    .Where(key => key != "Current Rating");
-                
-                return columnsToCheck.All(column => 
-                    row[column]?.ToString() == properties[column]?.ToString());
-            }).OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
-            .ToList();
+            var switchOptions = FilterRowsByMatchingSpecColumns(
+                    DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties,
+                    properties,
+                    "Current Rating")
+                .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating", "")?.ToString(), out var rating) ? rating : (int)ParseRating(row.GetValueOrDefault("Current Rating", "")))
+                .ToList();
 
             var selectedSwitch = SelectOptimalRating(switchOptions, minimumRating, deviceType);
 
@@ -1056,13 +1124,13 @@ namespace Sayanho.Core.Logic
                     // Update all matching keys from selectedSwitch to properties
                     foreach (var key in selectedSwitch.Keys)
                     {
-                        if (properties.ContainsKey(key))
+                        if (properties.ContainsKey(key) || IsPricingMetadataKey(key))
                         {
-                        properties[key] = selectedSwitch[key];
-                    }
+                            properties[key] = selectedSwitch[key];
+                        }
                     }
                     
-                    Console.WriteLine($"Main Switch: Selected {selectedSwitch["Current Rating"]} (Required: {minimumRating:F2} A)");
+                    Console.WriteLine($"Main Switch: Selected {selectedSwitch.GetValueOrDefault("Current Rating", "")} (Required: {minimumRating:F2} A)");
                 }
         }
 
@@ -1078,19 +1146,11 @@ namespace Sayanho.Core.Logic
 
             string deviceType = "Change Over Switch";
 
-            var switchOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties
-                .Where(row => 
-                {
-                    var allColumns = row.Keys.ToList();
-                    var rateIndex = allColumns.IndexOf("Rate");
-                    var columnsToCheck = allColumns
-                        .Take(rateIndex == -1 ? allColumns.Count : rateIndex)
-                        .Where(key => key != "Current Rating");
-                    
-                    return columnsToCheck.All(column => 
-                        row[column]?.ToString() == properties[column]?.ToString());
-                })
-                .OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
+            var switchOptions = FilterRowsByMatchingSpecColumns(
+                    DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties,
+                    properties,
+                    "Current Rating")
+                .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating", "")?.ToString(), out var rating) ? rating : (int)ParseRating(row.GetValueOrDefault("Current Rating", "")))
                 .ToList();
 
             var selectedSwitch = SelectOptimalRating(switchOptions, minimumRating, deviceType);
@@ -1117,11 +1177,12 @@ namespace Sayanho.Core.Logic
             if (component.Outgoing == null)
                 component.Outgoing = new List<Dictionary<string, string>>();
 
-            // Get available MCB options
-            var mcbOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties
-                .Where(row => string.Equals(row["Company"]?.ToString(), company, StringComparison.OrdinalIgnoreCase) &&
-                              row["Pole"]?.ToString() == poleType)
-                .OrderBy(row => int.TryParse(row["Current Rating"]?.ToString(), out var rating) ? rating : int.MaxValue)
+            // Get available MCB options (brand-neutral CPWD DSR fallback)
+            var mcbOptions = FilterByCompanyBrandNeutral(
+                    DatabaseLoader.LoadDefaultPropertiesFromDatabase(deviceType, 2).Properties,
+                    company)
+                .Where(row => row.GetValueOrDefault("Pole", "") == poleType)
+                .OrderBy(row => int.TryParse(row.GetValueOrDefault("Current Rating", "")?.ToString(), out var rating) ? rating : (int)ParseRating(row.GetValueOrDefault("Current Rating", "")))
                 .ToList();
 
             // Get outgoing connectors to determine required ratings
@@ -1151,6 +1212,8 @@ namespace Sayanho.Core.Logic
                     double yCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Y_Current", "0 A"));
                     double bCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"));
                     requiredCurrent = Math.Max(rCurrent, Math.Max(yCurrent, bCurrent));
+                    if (requiredCurrent <= 0)
+                        requiredCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
                 }
 
                 // Only set rating if there is actual current flow (connected load)
@@ -1191,8 +1254,162 @@ namespace Sayanho.Core.Logic
         /// </summary>
         private bool IsElectricalComponent(CanvasItem item)
         {
-            var electricalComponents = new[] { "VTPN", "HTPN", "SPN DB", "Busbar Chamber", "Main Switch", "Change Over Switch" };
-            return electricalComponents.Any(type => item.Name.Contains(type));
+            if (string.IsNullOrEmpty(item?.Name)) return false;
+            var electricalComponents = new[]
+            {
+                "VTPN", "HTPN", "SPN DB", "Busbar Chamber", "Main Switch", "Change Over Switch",
+                "Cubical Panel", "LT Cubical Panel", "Rising Mains", "Transformer", "VCB Panel",
+                "MCCB", "RCCB", "Lighting Controls"
+            };
+            return electricalComponents.Any(type => item.Name.Contains(type, StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static bool IsPricingMetadataKey(string key) =>
+            key == "Rate" || key == "Rate_Excl_Tax" || key == "Rate_Incl_Tax" ||
+            key == "Unit" || key == "Description" || key == "GS" ||
+            key == "Source" || key == "Tax Basis" ||
+            key == "Blanking Plate" || key == "End Box";
+
+        private static void ApplySelectedConnectorRow(Connector connector, Dictionary<string, string> row, bool isWire)
+        {
+            foreach (var key in row.Keys)
+            {
+                bool isSpecKey = isWire
+                    ? (key == "Conductor Size" || key == "Conduit" || key == "Conduit size")
+                    : (key == "Size" || key == "Core" || key == "Conductor" || key == "Armoured" || key == "Voltage Grade");
+
+                if (connector.Properties.ContainsKey(key) || IsPricingMetadataKey(key) || isSpecKey)
+                {
+                    connector.Properties[key] = row[key];
+                }
+            }
+        }
+
+        private static List<Dictionary<string, string>> FilterByCompanyBrandNeutral(
+            IEnumerable<Dictionary<string, string>> rows,
+            string? company)
+        {
+            var list = rows?.ToList() ?? new List<Dictionary<string, string>>();
+            if (!list.Any()) return list;
+
+            if (!string.IsNullOrWhiteSpace(company))
+            {
+                var matched = list
+                    .Where(r => r.TryGetValue("Company", out var c) &&
+                                string.Equals(c?.Trim(), company.Trim(), StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (matched.Any()) return matched;
+            }
+
+            // CPWD DSR 2025 brand-neutral rates: return all specification rows
+            return list;
+        }
+
+        private static List<Dictionary<string, string>> FilterRowsByMatchingSpecColumns(
+            IEnumerable<Dictionary<string, string>> rows,
+            Dictionary<string, string>? itemProps,
+            string excludeKey)
+        {
+            var list = rows?.ToList() ?? new List<Dictionary<string, string>>();
+            if (!list.Any() || itemProps == null || !itemProps.Any()) return list;
+
+            var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                excludeKey, "Company", "AlternativeCompany1", "AlternativeCompany2",
+                "Rate", "Rate_Excl_Tax", "Rate_Incl_Tax", "Unit", "Description",
+                "GS", "Source", "Tax Basis", "Blanking Plate", "End Box",
+                "Length", "Room", "Quantity", "_layoutComponentId", "Name"
+            };
+
+            var sample = list.First();
+            var candidateKeys = sample.Keys
+                .Where(k => !excluded.Contains(k) &&
+                            itemProps.TryGetValue(k, out var val) &&
+                            !string.IsNullOrWhiteSpace(val))
+                .ToList();
+
+            if (!candidateKeys.Any()) return list;
+
+            var exactMatches = list
+                .Where(row => candidateKeys.All(k =>
+                    row.TryGetValue(k, out var rv) &&
+                    string.Equals((rv ?? "").Trim(), itemProps[k].Trim(), StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            if (exactMatches.Any()) return exactMatches;
+
+            // Relaxed fallback: prioritize core conductor/material/pole specs if auxiliary spec keys differed
+            var primaryKeys = candidateKeys
+                .Where(k => k.Equals("Conductor", StringComparison.OrdinalIgnoreCase) ||
+                            k.Equals("Core", StringComparison.OrdinalIgnoreCase) ||
+                            k.Equals("Pole", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (primaryKeys.Any())
+            {
+                var primaryMatches = list
+                    .Where(row => primaryKeys.All(k =>
+                        row.TryGetValue(k, out var rv) &&
+                        string.Equals((rv ?? "").Trim(), itemProps[k].Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (primaryMatches.Any()) return primaryMatches;
+            }
+
+            return list;
+        }
+
+        private void SetTransformerRating(CanvasItem transformer, double minimumRating)
+        {
+            if (transformer.Properties == null || !transformer.Properties.Any()) return;
+            var properties = transformer.Properties.First();
+            double requiredKva = minimumRating > 0 ? (minimumRating * 415.0 * 1.73205) / 1000.0 : 250.0;
+
+            var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Transformer", 2).Properties;
+            var candidates = FilterRowsByMatchingSpecColumns(dbRows, properties, "Capacity")
+                .OrderBy(r => ParseRating(r.GetValueOrDefault("Capacity", "0")))
+                .ToList();
+
+            var selected = candidates.FirstOrDefault(r => ParseRating(r.GetValueOrDefault("Capacity", "0")) >= requiredKva)
+                ?? candidates.LastOrDefault();
+
+            if (selected != null)
+            {
+                foreach (var key in selected.Keys)
+                {
+                    if (key == "Capacity" || IsPricingMetadataKey(key) || properties.ContainsKey(key))
+                    {
+                        properties[key] = selected[key];
+                    }
+                }
+                Console.WriteLine($"Transformer: Selected {selected.GetValueOrDefault("Capacity", "")} (Required: {requiredKva:F1} kVA)");
+            }
+        }
+
+        private void SetVcbPanelRating(CanvasItem vcbPanel, double minimumRating)
+        {
+            if (vcbPanel.Properties == null || !vcbPanel.Properties.Any()) return;
+            var properties = vcbPanel.Properties.First();
+
+            var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("VCB Panel", 2).Properties;
+            var candidates = FilterRowsByMatchingSpecColumns(dbRows, properties, "Voltage & Rating").ToList();
+
+            var selected = candidates.FirstOrDefault(r =>
+            {
+                var m = Regex.Match(r.GetValueOrDefault("Voltage & Rating", ""), @"(\d+)\s*A", RegexOptions.IgnoreCase);
+                return m.Success && double.TryParse(m.Groups[1].Value, out var amps) && amps >= minimumRating;
+            }) ?? candidates.FirstOrDefault();
+
+            if (selected != null)
+            {
+                foreach (var key in selected.Keys)
+                {
+                    if (key == "Voltage & Rating" || IsPricingMetadataKey(key) || properties.ContainsKey(key))
+                    {
+                        properties[key] = selected[key];
+                    }
+                }
+                Console.WriteLine($"VCB Panel: Selected {selected.GetValueOrDefault("Voltage & Rating", "")} ({selected.GetValueOrDefault("Configuration", "")})");
+            }
         }
 
         /// <summary>
@@ -1436,10 +1653,18 @@ namespace Sayanho.Core.Logic
 
             foreach (var connector in allConnectors)
             {
-                // Skip if no properties set (not a cable/wire)
-                if (connector.Properties == null || !connector.Properties.Any())
+                if (connector.Properties == null)
+                    connector.Properties = new Dictionary<string, string>();
+
+                if (IsEarthingConnector(connector))
                 {
-                    // LogProcess($"Connector {GetConnectorName(connector)}: No properties set, skipping");
+                    connectionsSkipped++;
+                    continue;
+                }
+
+                // Skip only if neither properties nor MaterialType can identify this connector
+                if (!connector.Properties.Any() && string.IsNullOrWhiteSpace(connector.MaterialType))
+                {
                     connectionsSkipped++;
                     continue;
                 }
@@ -1456,16 +1681,19 @@ namespace Sayanho.Core.Logic
                 // Skip if no current values
                 if (connector.CurrentValues == null || !connector.CurrentValues.Any())
                 {
-                    // LogProcess($"Connector {GetConnectorName(connector)}: No current values, skipping");
                     connectionsSkipped++;
                     continue;
                 }
 
-                // Calculate maximum current across all phases
+                // Calculate maximum current across all phases (fallback to total Current if phase-split empty)
                 double rCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("R_Current", "0 A"));
                 double yCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Y_Current", "0 A"));
                 double bCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"));
                 double maxCurrent = Math.Max(rCurrent, Math.Max(yCurrent, bCurrent));
+                if (maxCurrent <= 0)
+                {
+                    maxCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
+                }
 
                 if (maxCurrent <= 0)
                 {
@@ -1474,11 +1702,12 @@ namespace Sayanho.Core.Logic
                     continue;
                 }
 
-                // Determine connection type based on properties
-                bool isWireConnection = connector.Properties.ContainsKey("Conductor Size");
-                bool isCableConnection = connector.Properties.ContainsKey("Conductor") && 
-                                       connector.Properties.ContainsKey("Core") && 
-                                       connector.Properties.ContainsKey("Size");
+                // Determine connection type based on MaterialType & properties (handles unsized SyncEngine connectors)
+                bool isWireConnection = string.Equals(connector.MaterialType, "Wiring", StringComparison.OrdinalIgnoreCase) ||
+                                        connector.Properties.ContainsKey("Conductor Size");
+                bool isCableConnection = string.Equals(connector.MaterialType, "Cable", StringComparison.OrdinalIgnoreCase) ||
+                                         (connector.Properties.ContainsKey("Conductor") &&
+                                          connector.Properties.ContainsKey("Core"));
 
                 // Calculate required current based on downstream rating or load + safety margin
                 double safetyMarginPercentage = ApplicationSettings.Instance.SafetyMarginPercentage;
@@ -1534,7 +1763,9 @@ namespace Sayanho.Core.Logic
 
                 if (rated)
                 {
-                    string size = type == "Wire" ? connector.Properties["Conductor Size"] : connector.Properties["Size"];
+                    string size = type == "Wire"
+                        ? connector.Properties.GetValueOrDefault("Conductor Size", "")
+                        : connector.Properties.GetValueOrDefault("Size", "");
                     string downstreamInfo = downstreamRating.HasValue ? $" (Device Rated: {downstreamRating.Value:F1} A)" : "";
                     LogProcess($"{type} {GetConnectorName(connector)}: Rated for {requiredRating:F2} A{downstreamInfo} -> Selected {size}");
                 }
@@ -1612,21 +1843,23 @@ namespace Sayanho.Core.Logic
                 return false;
             }
 
-            // Get conductor type
-            if (!connector.Properties.ContainsKey("Conductor"))
+            // Get conductor type (default Copper if omitted on new connectors)
+            string conductor = connector.Properties.GetValueOrDefault("Conductor", "");
+            if (string.IsNullOrWhiteSpace(conductor))
             {
-                Console.WriteLine($"Cable {GetConnectorName(connector)}: No conductor type specified");
-                return false;
+                conductor = connector.Properties.GetValueOrDefault("Material", "Copper");
+                if (string.IsNullOrWhiteSpace(conductor)) conductor = "Copper";
+                connector.Properties["Conductor"] = conductor;
             }
-            string conductor = connector.Properties["Conductor"];
 
-            // Get core type
-            if (!connector.Properties.ContainsKey("Core"))
+            // Get core type (infer from voltage/phase if omitted)
+            string coreRaw = connector.Properties.GetValueOrDefault("Core", "");
+            if (string.IsNullOrWhiteSpace(coreRaw))
             {
-                Console.WriteLine($"Cable {GetConnectorName(connector)}: No core type specified");
-                return false;
+                bool isThreePhase = string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase);
+                coreRaw = isThreePhase ? "4 Core" : "2 Core";
+                connector.Properties["Core"] = coreRaw;
             }
-            string coreRaw = connector.Properties["Core"];
             string coreCategory = MapCoreType(coreRaw);
 
             // Find minimum cable size considering both current capacity and voltage drop
@@ -1637,65 +1870,31 @@ namespace Sayanho.Core.Logic
                 return false;
             }
 
-            // Try to update from database
+            // Try to update from database (using brand-neutral & missing-key-safe matching)
             try
             {
-                var cableOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Cable", 2).Properties
-                    .Where(row => 
-                        {
-                            var allColumns = row.Keys.ToList();
-                            var rateIndex = allColumns.IndexOf("Rate");
-                            var columnsToCheck = allColumns
-                                .Take(rateIndex == -1 ? allColumns.Count : rateIndex)
-                                .Where(key => key != "Size");
-                            
-                            return columnsToCheck.All(column => 
-                                row[column]?.ToString() == connector.Properties[column]?.ToString());
-                        })
-                    .OrderBy(row => int.TryParse(row["Size"]?.ToString(), out var Size) ? Size : int.MaxValue)
+                var dbCables = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Cable", 2).Properties;
+                var cableOptions = FilterRowsByMatchingSpecColumns(dbCables, connector.Properties, "Size")
+                    .OrderBy(row =>
+                    {
+                        var m = Regex.Match(row.GetValueOrDefault("Size", "") ?? "", @"[\d]+(\.[\d]+)?");
+                        return m.Success && double.TryParse(m.Value, out var sz) ? sz : double.MaxValue;
+                    })
                     .ToList();
 
                 if (cableOptions.Any())
                 {
-                    var suitableCables = cableOptions.Where(option => 
+                    var suitableCables = cableOptions.Where(option =>
                     {
-                        var sizeMatch = Regex.Match(option["Size"]?.ToString() ?? "", @"\d+");
-                        return sizeMatch.Success && int.TryParse(sizeMatch.Value, out var size) && size >= result.size;
+                        var sizeMatch = Regex.Match(option.GetValueOrDefault("Size", "") ?? "", @"[\d]+(\.[\d]+)?");
+                        return sizeMatch.Success && double.TryParse(sizeMatch.Value, out var size) && size >= result.size;
                     }).ToList();
-                        
-                    if (!suitableCables.Any())
-                    {
-                        // Fallback to largest
-                        var selectedCable = cableOptions.OrderByDescending(option => 
-                        {
-                            var sizeMatch = Regex.Match(option["Size"]?.ToString() ?? "", @"\d+");
-                            return sizeMatch.Success && int.TryParse(sizeMatch.Value, out var size) ? size : int.MinValue;
-                        }).First();
-                        
-                        foreach (var key in selectedCable.Keys)
-                        {
-                            if (connector.Properties.ContainsKey(key))
-                            {
-                                connector.Properties[key] = selectedCable[key];
-                            }
-                        }
-                    }
-                    else
-                    {
-                        var selectedCable = suitableCables.OrderBy(option => 
-                        {
-                            var sizeMatch = Regex.Match(option["Size"]?.ToString() ?? "", @"\d+");
-                            return sizeMatch.Success && int.TryParse(sizeMatch.Value, out var size) ? size : int.MaxValue;
-                        }).First();
-                        
-                        foreach (var key in selectedCable.Keys)
-                        {
-                            if (connector.Properties.ContainsKey(key))
-                            {
-                                connector.Properties[key] = selectedCable[key];
-                            }
-                        }
-                    }
+
+                    var selectedCable = suitableCables.Any()
+                        ? suitableCables.First()
+                        : cableOptions.Last();
+
+                    ApplySelectedConnectorRow(connector, selectedCable, isWire: false);
                 }
             }
             catch (Exception ex)
@@ -1722,8 +1921,24 @@ namespace Sayanho.Core.Logic
                 return false;
             }
 
-            // Get current conductor size to determine wire system type
-            string currentConductorSize = connector.Properties["Conductor Size"];
+            // Get current conductor size (with legacy Size / CPWD default fallback) to determine wire system type
+            string currentConductorSize = connector.Properties.GetValueOrDefault("Conductor Size", "");
+            if (string.IsNullOrWhiteSpace(currentConductorSize))
+            {
+                string legacySize = connector.Properties.GetValueOrDefault("Size", "");
+                bool isThreePhaseConn = string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase);
+                if (!string.IsNullOrWhiteSpace(legacySize))
+                {
+                    var m = Regex.Match(legacySize, @"[\d]+(\.[\d]+)?");
+                    string sNum = m.Success ? m.Value : "1.5";
+                    currentConductorSize = isThreePhaseConn ? $"4 x {sNum} + 2 x {sNum} ECC" : $"2 x {sNum} + 1 x {sNum} ECC";
+                }
+                else
+                {
+                    currentConductorSize = isThreePhaseConn ? "4 x 2.5 + 2 x 2.5 ECC" : "2 x 1.5 + 1 x 1.5 ECC";
+                }
+                connector.Properties["Conductor Size"] = currentConductorSize;
+            }
             var wireSystemInfo = ParseWireSystem(currentConductorSize);
 
             if (wireSystemInfo.wireCount == 0)
@@ -1746,19 +1961,9 @@ namespace Sayanho.Core.Logic
             
             try
             {
-                var wiringOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Wiring", 2).Properties
-                    .Where(row => 
-                    {
-                        var allColumns = row.Keys.ToList();
-                        var rateIndex = allColumns.IndexOf("Rate");
-                        var columnsToCheck = allColumns
-                            .Take(rateIndex == -1 ? allColumns.Count : rateIndex)
-                            .Where(key => key != "Conductor Size");
-                        
-                        return columnsToCheck.All(column => 
-                            row[column]?.ToString() == connector.Properties[column]?.ToString());
-                    })
-                    .OrderBy(row => GetWireSystemPriority(row["Conductor Size"]?.ToString(), wireSystemInfo))
+                var dbWiring = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Wiring", 2).Properties;
+                var wiringOptions = FilterRowsByMatchingSpecColumns(dbWiring, connector.Properties, "Conductor Size")
+                    .OrderBy(row => GetWireSystemPriority(row.GetValueOrDefault("Conductor Size", "")?.ToString(), wireSystemInfo))
                     .ToList();
 
                 if (wiringOptions.Any())
@@ -1768,16 +1973,9 @@ namespace Sayanho.Core.Logic
                     
                     if (selectedWiring != null)
                     {
-                        newConductorSize = selectedWiring["Conductor Size"]?.ToString() ?? oldConductorSize;
+                        newConductorSize = selectedWiring.GetValueOrDefault("Conductor Size", oldConductorSize);
                         
-                        // Update all matching keys from selectedWiring to properties
-                        foreach (var key in selectedWiring.Keys)
-                        {
-                            if (connector.Properties.ContainsKey(key))
-                            {
-                                connector.Properties[key] = selectedWiring[key];
-                            }
-                        }
+                        ApplySelectedConnectorRow(connector, selectedWiring, isWire: true);
                         
                         Console.WriteLine($"Wire {GetConnectorName(connector)}: Selected from database options");
                     }
@@ -1928,8 +2126,10 @@ namespace Sayanho.Core.Logic
                 return result;
             }
 
-            // Check voltage drop compliance
-            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, -1, 230.0, false, coreCategory))
+            double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector.TargetItem);
+
+            // Check voltage drop compliance (3% lighting vs 5% power, 415V if 3-phase core)
+            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, allowedPercent, coreCategory.Contains("3-4") ? 415.0 : 230.0, false, coreCategory))
             {
                 return result;
             }
@@ -1947,7 +2147,7 @@ namespace Sayanho.Core.Logic
             {
                 if (entry.Key > result.size)
                 {
-                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, entry.Key, actualCurrent, connector.Length, -1, 230.0, false, coreCategory))
+                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, entry.Key, actualCurrent, connector.Length, allowedPercent, coreCategory.Contains("3-4") ? 415.0 : 230.0, false, coreCategory))
                     {
                         Console.WriteLine($"Cable {GetConnectorName(connector)}: Upsized from {result.size} to {entry.Key} sq.mm for voltage drop compliance");
                         return (entry.Key, entry.Value, false);
@@ -2115,8 +2315,12 @@ namespace Sayanho.Core.Logic
                 }
             }
 
-            // Check voltage drop compliance (wires are typically single-phase)
-            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, isThreePhase: false, isWire: true))
+            bool isThreePhaseWire = systemInfo.wireCount >= 5 ||
+                string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase);
+            double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector.TargetItem);
+
+            // Check voltage drop compliance with IS 732 lighting (3%) / power (5%) & 3-phase support
+            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true))
             {
                 return result;
             }
@@ -2132,7 +2336,7 @@ namespace Sayanho.Core.Logic
             {
                 if (size > result.size)
                 {
-                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, size, actualCurrent, connector.Length, isThreePhase: false, isWire: true))
+                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, size, actualCurrent, connector.Length, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true))
                     {
                         Console.WriteLine($"Wire {GetConnectorName(connector)}: Upsized from {result.size} to {size} sq.mm for voltage drop compliance");
                         return (size, wireCapacityTable[size], false);
@@ -2282,8 +2486,15 @@ namespace Sayanho.Core.Logic
             loadPaths.Clear();
             connectorUpstreamVD.Clear();
 
-            // Find all Source items
+            // Find all Source items (fallback to substation VCB Panel / Transformer roots if no Source)
             var sources = allItems.Where(item => item.Name == "Source").ToList();
+            if (!sources.Any())
+            {
+                sources = allItems.Where(item =>
+                    (item.Name == "VCB Panel" || item.Name == "Transformer") &&
+                    !allConnectors.Any(c => c.TargetItem == item)
+                ).ToList();
+            }
             Console.WriteLine($"Found {sources.Count} Source item(s)");
 
             // Find all Load items (items with Power property)
@@ -2345,9 +2556,21 @@ namespace Sayanho.Core.Logic
         /// <summary>
         /// Recursively trace paths from a connector to all reachable loads
         /// </summary>
+        private static bool IsEarthingConnector(Connector c)
+        {
+            if (c == null) return false;
+            if (string.Equals(c.MaterialType, "Earthing", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(c.SourcePointKey) && c.SourcePointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(c.TargetPointKey) && c.TargetPointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (c.SourceItem?.Name is "Earthing" or "Earth Busbar") return true;
+            if (c.TargetItem?.Name is "Earthing" or "Earth Busbar") return true;
+            return false;
+        }
+
         private void TracePath(Connector connector, CanvasItem source, double supplyVoltage, 
             List<Connector> currentPath, HashSet<string> visited)
         {
+            if (IsEarthingConnector(connector)) return;
             // Create a key for this connector to detect cycles
             string connectorKey = $"{connector.SourceItem?.UniqueID}->{connector.TargetItem?.UniqueID}";
             if (visited.Contains(connectorKey))
@@ -2386,8 +2609,8 @@ namespace Sayanho.Core.Logic
                 Console.WriteLine($"    Compliant: {vdPath.IsCompliant}");
             }
 
-            // Continue tracing through outgoing connectors from target item
-            var outgoingConnectors = allConnectors.Where(c => c.SourceItem == targetItem).ToList();
+            // Continue tracing through outgoing power connectors from target item
+            var outgoingConnectors = allConnectors.Where(c => c.SourceItem == targetItem && !IsEarthingConnector(c)).ToList();
             foreach (var outConnector in outgoingConnectors)
             {
                 TracePath(outConnector, source, supplyVoltage, newPath, new HashSet<string>(visited));
@@ -2431,7 +2654,8 @@ namespace Sayanho.Core.Logic
             path.TotalLengthMeters = totalLength;
             path.CumulativeVoltageDrop = cumulativeVD;
             path.CumulativeVoltageDropPercent = (cumulativeVD / supplyVoltage) * 100;
-            path.IsCompliant = path.CumulativeVoltageDropPercent <= ApplicationSettings.Instance.MaxVoltageDropPercentage;
+            double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(load);
+            path.IsCompliant = path.CumulativeVoltageDropPercent <= allowedPercent;
 
             return path;
         }
@@ -2526,7 +2750,12 @@ namespace Sayanho.Core.Logic
                 double voltageDrop = 0;
                 if (isWire)
                 {
-                    voltageDrop = VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, length);
+                    bool isThreePhaseWire = false;
+                    if (connector.Properties.TryGetValue("Conductor Size", out var cs))
+                        isThreePhaseWire = ParseWireSystem(cs).wireCount >= 5;
+                    if (string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase))
+                        isThreePhaseWire = true;
+                    voltageDrop = VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, length, isThreePhaseWire);
                 }
                 else
                 {
@@ -2560,7 +2789,7 @@ namespace Sayanho.Core.Logic
         /// </summary>
         public double GetRemainingVDBudget(Connector connector, double supplyVoltage)
         {
-            double maxAllowedPercent = ApplicationSettings.Instance.MaxVoltageDropPercentage;
+            double maxAllowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector?.TargetItem);
             double maxAllowedVD = supplyVoltage * (maxAllowedPercent / 100.0);
             double upstreamVD = GetUpstreamVoltageDrop(connector);
             double remainingBudget = maxAllowedVD - upstreamVD;
@@ -2575,8 +2804,13 @@ namespace Sayanho.Core.Logic
         {
             Console.WriteLine("\n========== CUMULATIVE VOLTAGE DROP REPORT ==========");
             
-            double maxAllowedPercent = ApplicationSettings.Instance.MaxVoltageDropPercentage;
-            Console.WriteLine($"Max Allowed Voltage Drop: {maxAllowedPercent}%\n");
+            double maxAllowedPercent = ApplicationSettings.Instance.MaxPowerVoltageDropPercentage > 0
+                ? ApplicationSettings.Instance.MaxPowerVoltageDropPercentage
+                : ApplicationSettings.Instance.MaxVoltageDropPercentage;
+            double maxLightPercent = ApplicationSettings.Instance.MaxLightingVoltageDropPercentage > 0
+                ? ApplicationSettings.Instance.MaxLightingVoltageDropPercentage
+                : 3.0;
+            Console.WriteLine($"Max Allowed Voltage Drop (IS 732): {maxLightPercent:F1}% Lighting / {maxAllowedPercent:F1}% Power\n");
 
             if (loadPaths.Count == 0)
             {
@@ -2668,7 +2902,9 @@ namespace Sayanho.Core.Logic
         {
             var data = new CumulativeReportData
             {
-                MaxAllowedPercent = ApplicationSettings.Instance.MaxVoltageDropPercentage,
+                MaxAllowedPercent = ApplicationSettings.Instance.MaxPowerVoltageDropPercentage > 0
+                    ? ApplicationSettings.Instance.MaxPowerVoltageDropPercentage
+                    : ApplicationSettings.Instance.MaxVoltageDropPercentage,
                 ProcessLogs = new List<string>(_processLogs)
             };
 
@@ -2841,14 +3077,7 @@ namespace Sayanho.Core.Logic
                                 
                                 if (suitableWiring != null)
                                 {
-                                    // Update all matching keys from selected wiring to properties
-                                    foreach (var key in suitableWiring.Row.Keys)
-                                    {
-                                        if (connector.Properties.ContainsKey(key))
-                                        {
-                                            connector.Properties[key] = suitableWiring.Row[key];
-                                        }
-                                    }
+                                    ApplySelectedConnectorRow(connector, suitableWiring.Row, isWire: true);
                                     LogProcess($"  Wire {GetConnectorName(connector)}: Upsized from {currentSize} to {newSize} sq.mm");
                                     return true;
                                 }
@@ -2864,13 +3093,7 @@ namespace Sayanho.Core.Logic
                                     
                                     if (anyLargerWire != null)
                                     {
-                                        foreach (var key in anyLargerWire.Row.Keys)
-                                        {
-                                            if (connector.Properties.ContainsKey(key))
-                                            {
-                                                connector.Properties[key] = anyLargerWire.Row[key];
-                                            }
-                                        }
+                                        ApplySelectedConnectorRow(connector, anyLargerWire.Row, isWire: true);
                                         LogProcess($"  Wire {GetConnectorName(connector)}: Upsized from {currentSize} to {newSize} sq.mm (Fallback)");
                                         return true;
                                     }
@@ -2909,23 +3132,13 @@ namespace Sayanho.Core.Logic
                         {
                             newSize = largerSizes.First();
                             
-                            // Try to find full properties from database
+                            // Try to find full properties from database using brand-neutral spec matching
                             try 
                             {
-                                var cableOptions = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Cable", 2).Properties
-                                    .Where(row => 
-                                    {
-                                        // Match all properties except Size and Rate
-                                        var allColumns = row.Keys.ToList();
-                                        var rateIndex = allColumns.IndexOf("Rate");
-                                        var columnsToCheck = allColumns
-                                            .Take(rateIndex == -1 ? allColumns.Count : rateIndex)
-                                            .Where(key => key != "Size");
-                                        
-                                        return columnsToCheck.All(column => 
-                                            row.ContainsKey(column) && connector.Properties.ContainsKey(column) &&
-                                            row[column]?.ToString() == connector.Properties[column]?.ToString());
-                                    })
+                                var cableOptions = FilterRowsByMatchingSpecColumns(
+                                        DatabaseLoader.LoadDefaultPropertiesFromDatabase("Cable", 2).Properties,
+                                        connector.Properties,
+                                        "Size")
                                     .ToList();
 
                                 if (cableOptions.Any())
@@ -2944,14 +3157,7 @@ namespace Sayanho.Core.Logic
 
                                     if (selectedCable != null)
                                     {
-                                        // Update all properties
-                                        foreach (var key in selectedCable.Row.Keys)
-                                        {
-                                            if (connector.Properties.ContainsKey(key))
-                                            {
-                                                connector.Properties[key] = selectedCable.Row[key];
-                                            }
-                                        }
+                                        ApplySelectedConnectorRow(connector, selectedCable.Row, isWire: false);
                                         LogProcess($"  Cable {GetConnectorName(connector)}: Upsized from {currentSize} to {newSize} sq.mm");
                                         return true;
                                     }

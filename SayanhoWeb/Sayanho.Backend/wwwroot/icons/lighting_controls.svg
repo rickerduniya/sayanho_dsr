@@ -1,0 +1,7 @@
+<svg width="70" height="70" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70">
+  <rect x="8" y="10" width="54" height="50" fill="none" stroke="black" stroke-width="2"/>
+  <line x1="35" y1="0" x2="35" y2="20" stroke="black" stroke-width="2.5"/>
+  <line x1="35" y1="50" x2="35" y2="70" stroke="black" stroke-width="2.5"/>
+  <circle cx="35" cy="35" r="12" fill="none" stroke="black" stroke-width="2"/>
+  <text x="35" y="39" text-anchor="middle" font-family="Arial" font-size="10" font-weight="bold" fill="black">CTRL</text>
+</svg>

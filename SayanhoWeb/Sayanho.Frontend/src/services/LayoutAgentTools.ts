@@ -61,12 +61,21 @@ import {
     checkCeilingFeasibility,
     getCeilingFanClearancePx,
     getCeilingFanRadiusPx,
-    recommendedCeilingFanCount
+    recommendedCeilingFanCount,
+    CPWD_LUX_TARGETS,
+    calculateLedFixtureGrid,
+    calculateAcTonnageForRoom,
+    validateFireAlarmCoverage,
+    buildCpwdRoomsFromFloorPlans
 } from '../utils/PlacementGeometry';
+import { api } from './api';
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+const isCeilingFanType = (type: string): boolean =>
+    type === 'ceiling_fan_point' || type === 'bldc_ceiling_fan' || type === 'ac_ceiling_fan';
 
 type ToolError = { error: string };
 
@@ -408,7 +417,7 @@ export class LayoutAgentTools {
             areaSqm,
             recommendedCount,
             positions,
-            note: 'Ceiling positions are for ceiling_fan_point only. Lights (bulb, tube_light) are wall mounted — use purpose="wall".',
+            note: 'Ceiling positions are for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED grids use layout_suggest_led_grid; residential bulb/tube_light fixtures use purpose="wall".',
             ...(recommendedCount > count ? {
                 quantityNote: `This ${areaSqm} m² ${room.type} room defaults to ${recommendedCount} fan(s) per the placement skill ` +
                     `(living_room: 2 above 22 m²; bedroom: 2 above 20 m²), but only ${count} were requested. ` +
@@ -561,14 +570,16 @@ export class LayoutAgentTools {
 
         // Keep symbols from stacking on top of each other. A ceiling fan's
         // 1200 mm sweep must clear neighbouring symbols entirely, and
-        // de-collision must never shove it into a wall, so ceiling types use
+        // de-collision must never shove it into a wall, so ceiling fans use
         // the full sweep diameter as the gap plus the wall clearance.
-        const isCeilingType = def.placementType === 'ceiling';
+        // Ceiling LED grids and cable trays use standard fixture spacing instead.
+        const isCeilingPlacement = def.placementType === 'ceiling';
+        const isCeilingFan = isCeilingFanType(args.type);
         const ppm = plan.pixelsPerMeter || 50;
-        const minGap = isCeilingType
+        const minGap = isCeilingFan
             ? Math.max(28, getCeilingFanRadiusPx(ppm) * 2)
             : Math.max(20, Math.min(40, getScaledComponentSize(args.type, ppm).width));
-        const edgeClearance = isCeilingType ? getCeilingFanClearancePx(ppm) : 0;
+        const edgeClearance = isCeilingFan ? getCeilingFanClearancePx(ppm) : 0;
         position = findFreePosition(position, plan.components, minGap, room, edgeClearance);
 
         let rotation = args.rotation ?? 0;
@@ -636,9 +647,9 @@ export class LayoutAgentTools {
         // legitimate, so refuse it outright instead of filing it as unassigned.
         // Wall-mounted types stay lenient (warning below) — they sit on the
         // polygon boundary by design, where detection slack applies.
-        if (isCeilingType && !findRoomForPoint(position, plan.rooms)) {
+        if (isCeilingPlacement && !findRoomForPoint(position, plan.rooms)) {
             return {
-                error: `Ceiling fan at (${Math.round(position.x)}, ${Math.round(position.y)}) is outside every detected room. ` +
+                error: `${def.name || args.type} at (${Math.round(position.x)}, ${Math.round(position.y)}) is outside every detected room. ` +
                     `Recompute inside the room's wall lines (centre of the largest inscribed rectangle is the default) ` +
                     `or ask the user to fix the room detection — it was not placed.`
             };
@@ -648,7 +659,7 @@ export class LayoutAgentTools {
         // circle has to fit whole. Report it so the agent drags the fan clear
         // (or fixes the detection) instead of leaving an overlap.
         let placementWarning: string | undefined;
-        if (isCeilingType && resolvedRoom) {
+        if (isCeilingFan && resolvedRoom) {
             const check = checkCeilingFeasibility(position, resolvedRoom, {
                 pixelsPerMeter: ppm,
                 doors: plan.doors.map(d => ({ position: d.position })),
@@ -761,7 +772,7 @@ export class LayoutAgentTools {
             // Same hard gate as placement: a ceiling fan dragged outside every
             // room is refused before anything mutates, so the check-then-act
             // order matters here.
-            if (existing.type === 'ceiling_fan_point' && !findRoomForPoint(next, plan.rooms)) {
+            if (isCeilingFanType(existing.type) && !findRoomForPoint(next, plan.rooms)) {
                 return {
                     error: `Ceiling fan move to (${Math.round(next.x)}, ${Math.round(next.y)}) is outside every detected room. ` +
                         `Pick a point inside the room's wall lines — it was not moved.`
@@ -842,7 +853,7 @@ export class LayoutAgentTools {
                     ...(() => {
                         // Moving a ceiling fan onto a wall/door/window is the
                         // exact failure this guard exists for — report it.
-                        if (existing.type !== 'ceiling_fan_point' || !roomMatch?.room) return {};
+                        if (!isCeilingFanType(existing.type) || !roomMatch?.room) return {};
                         const check = checkCeilingFeasibility(updates.position!, roomMatch.room, {
                             pixelsPerMeter: plan.pixelsPerMeter || 50,
                             doors: plan.doors.map(d => ({ position: d.position })),
@@ -1474,7 +1485,7 @@ export class LayoutAgentTools {
             // wall, door swing or window is a hard error no matter who chose
             // the coordinates — tool suggestion or the agent's own arithmetic.
             // This is the check that makes agent coordinate authority safe.
-            if (comp.type === 'ceiling_fan_point' && comp.roomId) {
+            if (isCeilingFanType(comp.type) && comp.roomId) {
                 const fanRoom = plan.rooms.find(r => r.id === comp.roomId);
                 if (fanRoom) {
                     const ppm = plan.pixelsPerMeter || 50;
@@ -1607,7 +1618,7 @@ export class LayoutAgentTools {
 
         const GROUP_TEXT: Record<string, string> = {
             no_sld_symbol: 'component(s) have no SLD symbol. Run layout_build_sld — do not add them with add_item_to_diagram, which creates unlinked duplicates.',
-            not_fed: 'load(s) are not fed by anything in the SLD. Connect each to a Point Switch Board output (lights/fans/bell) or an HTPN way (AC/geyser).',
+            not_fed: 'load(s) are not fed by anything in the SLD. Connect each to a Point Switch Board output (lights/fans/bell) or an HTPN / VTPN / LT Panel way (AC/geyser/3-Ph equipment).',
             no_room: 'component(s) are not inside or adjacent to any room, so they are missing from per-room load totals. Re-place them inside a room (suggested coordinates or your own computed point).',
             fan_overlap: 'ceiling fan(s) overlap a wall, door or window sweep. Move each clear with layout_update_component — agent-chosen coordinates must satisfy this like any suggestion.',
             floating_wall_item: 'wall-mounted item(s) float in open room area instead of sitting on a wall — hand-picked coordinates bypassed the wall snap. Move them all in one layout_update_components call (omit rotation; seating is automatic) or delete and re-place with purpose "wall" / "external_wall" / "beside_door". Audit every other hand-placed coordinate from the same turn for the same defect.',
@@ -1639,6 +1650,132 @@ export class LayoutAgentTools {
             connectorCount: connectors.length,
             issues: collapsed
         };
+    }
+
+    private resolvePlanAndRoom(roomId?: string, planId?: string): { plan: FloorPlan; room: FloorPlan['rooms'][number] } | ToolError {
+        const plan = requirePlan(planId);
+        if (isError(plan)) return plan;
+        const resolved = resolveId(roomId || '', plan.rooms.map(r => r.id), 'roomId');
+        if (isError(resolved)) return resolved;
+        const room = plan.rooms.find(r => r.id === resolved.id);
+        if (!room) return { error: `Room not found: ${resolved.id}` };
+        return { plan, room };
+    }
+
+    /**
+     * Compute CPWD / IS 3646 lumen-method LED grid positions for a room.
+     */
+    suggestLedGrid(args: {
+        roomId: string;
+        fixtureType?: 'led_panel_2x2' | 'led_batten_4ft' | 'led_downlight';
+        planId?: string;
+    }): any {
+        const ctx = this.resolvePlanAndRoom(args?.roomId, args?.planId);
+        if (isError(ctx)) return ctx;
+
+        const { plan, room } = ctx;
+        const ppm = plan.pixelsPerMeter || 50;
+        const rawType = (args?.fixtureType || 'led_panel_2x2') as 'led_panel_2x2' | 'led_batten_4ft' | 'led_downlight';
+        const fixtureType: 'led_panel_2x2' | 'led_batten_4ft' | 'led_downlight' =
+            rawType === 'led_batten_4ft' || rawType === 'led_downlight' ? rawType : 'led_panel_2x2';
+
+        const rec = calculateLedFixtureGrid(room, ppm, fixtureType);
+        return {
+            planId: plan.id,
+            roomId: room.id,
+            roomName: room.name || 'Unnamed',
+            roomType: room.type,
+            areaSqm: round(getRoomAreaSqm(room, ppm)),
+            fixtureType,
+            targetLux: CPWD_LUX_TARGETS[room.type] ?? rec.targetLux,
+            requiredLumens: rec.requiredLumens,
+            fixtureLumens: rec.fixtureLumens,
+            fixtureWattage: rec.fixtureWattage,
+            recommendedCount: rec.recommendedCount,
+            rows: rec.rows,
+            cols: rec.cols,
+            positions: rec.points.map(roundPoint),
+            note: `Place these ${rec.recommendedCount} ${fixtureType} point(s) via layout_place_components using exact x/y coordinates.`
+        };
+    }
+
+    /**
+     * Calculate CPWD rule-of-thumb AC tonnage (TR) and recommended unit type for a room.
+     */
+    suggestAcSizing(args: {
+        roomId: string;
+        hasSunExposedGlazing?: boolean;
+        planId?: string;
+    }): any {
+        const ctx = this.resolvePlanAndRoom(args?.roomId, args?.planId);
+        if (isError(ctx)) return ctx;
+
+        const { plan, room } = ctx;
+        const ppm = plan.pixelsPerMeter || 50;
+        const sizing = calculateAcTonnageForRoom(room, ppm, Boolean(args?.hasSunExposedGlazing));
+        return {
+            planId: plan.id,
+            roomId: room.id,
+            roomName: room.name || 'Unnamed',
+            roomType: room.type,
+            areaSqm: round(sizing.areaSqm),
+            areaSqft: round(sizing.areaSqft),
+            hasSunExposedGlazing: Boolean(args?.hasSunExposedGlazing),
+            recommendedTR: sizing.recommendedTR,
+            suggestedType: sizing.suggestedType
+        };
+    }
+
+    /**
+     * Validate IS 2189 Addressable Fire Detection & Alarm room coverage on a floor plan.
+     */
+    validateFireAlarm(planId?: string): any {
+        const plan = requirePlan(planId);
+        if (isError(plan)) return plan;
+
+        const audit = validateFireAlarmCoverage(plan);
+        return {
+            planId: plan.id,
+            ok: audit.gaps.length === 0,
+            totalRoomsNeedingDetection: audit.totalRoomsNeedingDetection,
+            coveredRooms: audit.coveredRooms,
+            gapCount: audit.gaps.length,
+            gaps: audit.gaps
+        };
+    }
+
+    /**
+     * Fetch live CPWD DSR 2025 & Dept. SoR 2026 cost estimate summary JSON from backend.
+     */
+    async getCpwdEstimateSummary(): Promise<any> {
+        const sheets = useStore.getState().sheets || [];
+        if (!sheets.some(s => (s.canvasItems || []).length > 0)) {
+            return {
+                error: 'SLD is empty — run layout_build_sld and wire the schematic first before generating a CPWD BOQ estimate summary.'
+            };
+        }
+
+        const appSettings = ApplicationSettings.load();
+        const { floorPlans } = useLayoutStore.getState();
+        const rooms = buildCpwdRoomsFromFloorPlans(floorPlans, LAYOUT_COMPONENT_DEFINITIONS);
+
+        try {
+            const summary = await api.generateEstimateSummary(sheets, {
+                options: {
+                    nameOfWork: appSettings.estimateNameOfWork,
+                    referenceMemo: appSettings.estimateReferenceMemo,
+                    costIndexFactor: appSettings.costIndexFactor ?? 1.0,
+                    contingencyPercentage: appSettings.contingencyPercentage ?? 3.0,
+                    taxParityMode: appSettings.taxParityMode ?? 'CPWD_TaxInclusive'
+                },
+                rooms
+            });
+            return { success: true, ...summary };
+        } catch (err: any) {
+            return {
+                error: err?.response?.data?.message || err?.message || 'Failed to compute CPWD estimate summary.'
+            };
+        }
     }
 
     undo(): any {

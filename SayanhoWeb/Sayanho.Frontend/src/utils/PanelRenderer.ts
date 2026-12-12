@@ -345,6 +345,14 @@ export class PanelRenderer {
             }
         }
 
+        const earthY = Math.round(totalHeight / 2);
+        svg += `<g id="earth-lugs-group">`;
+        svg += `<line x1="0" y1="${earthY}" x2="${margin}" y2="${earthY}" stroke="#16a34a" stroke-width="2.5"/>`;
+        svg += `<circle cx="4" cy="${earthY}" r="3.5" fill="#16a34a" stroke="#14532d" stroke-width="1"/>`;
+        svg += `<line x1="${totalWidth - margin}" y1="${earthY}" x2="${totalWidth}" y2="${earthY}" stroke="#16a34a" stroke-width="2.5"/>`;
+        svg += `<circle cx="${totalWidth - 4}" cy="${earthY}" r="3.5" fill="#16a34a" stroke="#14532d" stroke-width="1"/>`;
+        svg += `</g>`;
+
         svg += '</svg>';
         return svg;
     }

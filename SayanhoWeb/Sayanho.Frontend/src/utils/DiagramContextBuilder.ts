@@ -149,7 +149,7 @@ export class DiagramContextBuilder {
                     const target = conn.targetItem?.name || 'Unknown';
                     const current = conn.currentValues?.Current || '0 A';
                     const type = conn.materialType || 'Unknown';
-                    const cable = conn.properties?.Size || '';
+                    const cable = conn.properties?.Size || conn.properties?.['Size / Spec'] || '';
                     context += `- ${source} → ${target} (${type}${cable ? `, ${cable}` : ''}, Current: ${current})\n`;
                 });
                 context += "\n";
@@ -168,8 +168,13 @@ export class DiagramContextBuilder {
             return s.length > max ? s.slice(0, max - 1) + '…' : s;
         };
 
-        const pickProps = (name: string, props: Record<string, string>) => {
-            const wanted = new Set<string>(['Way', 'Current Rating', 'Voltage', 'Power', 'Phase', 'Type', 'Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily']);
+        const pickProps = (_name: string, props: Record<string, string>) => {
+            const wanted = new Set<string>([
+                'Way', 'Current Rating', 'Voltage', 'Power', 'Power / Sweep', 'Wattage / Spec',
+                'Capacity', 'Capacity & Stops', 'Lift Type', 'Phase', 'Phase Configuration',
+                'Bars', 'Tray Size', 'Height', 'Arms', 'Loops', 'Type',
+                'Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'
+            ]);
             const out: Record<string, string> = {};
             Object.entries(props || {}).forEach(([k, v]) => {
                 if (!wanted.has(k)) return;
@@ -367,14 +372,14 @@ export class DiagramContextBuilder {
         sheets.forEach(sheet => {
             sheet.canvasItems.forEach(item => {
                 const props = item.properties?.[0] || {};
-                const powerStr = props['Power'] || '';
+                const powerStr = props['Power'] || props['Power / Sweep'] || props['Wattage / Spec'] || '';
 
                 if (powerStr) {
-                    const power = parseFloat(powerStr.split(' ')[0]) || 0;
+                    const power = parseFloat(powerStr.replace(/,/g, '').split(/\s+/)[0]) || 0;
                     const phase = props['Phase'] || 'unassigned';
                     const diversification = ApplicationSettings.getDiversificationFactor(item.name);
                     const effectivePower = power * diversification;
-                    const voltage = phase === 'ALL' ? 415 : 230;
+                    const voltage = phase === 'ALL' ? Math.sqrt(3) * 415 : 230;
                     const current = effectivePower / voltage;
 
                     result.totalPower += effectivePower;

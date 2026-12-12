@@ -7,6 +7,7 @@ import {
 import { useStore } from '../store/useStore';
 import { useLayoutStore } from '../store/useLayoutStore';
 import { useTheme } from '../context/ThemeContext';
+import { ApplicationSettings } from '../utils/ApplicationSettings';
 
 interface MobileToolsSheetProps {
     onClose: () => void;
@@ -46,7 +47,7 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
     setIsAddTextMode
 }) => {
     const { colors } = useTheme();
-    const { showCurrentValues, toggleShowCurrentValues } = useStore();
+    const { showCurrentValues, toggleShowCurrentValues, showEarthing, toggleShowEarthing } = useStore();
     const {
         activeView,
         drawingState,
@@ -174,6 +175,17 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
                             >
                                 {showCurrentValues ? <Eye size={18} /> : <EyeOff size={18} />}
                                 <span>{showCurrentValues ? 'Hide Currents' : 'Show Currents'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nextVal = !showEarthing;
+                                    toggleShowEarthing();
+                                    ApplicationSettings.update({ showEarthing: nextVal });
+                                }}
+                                className={`flex items-center gap-2.5 p-3.5 min-h-[50px] rounded-xl border text-sm font-medium transition-all active:scale-95 ${showEarthing ? 'bg-emerald-600/20 text-emerald-400 border-emerald-500/40' : 'border-border/60 hover:bg-white/5'}`}
+                            >
+                                <span>{showEarthing ? 'Hide Earthing' : 'Show Earthing'}</span>
                             </button>
                             <button
                                 type="button"

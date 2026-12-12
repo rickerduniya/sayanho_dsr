@@ -15,6 +15,7 @@ import {
     LayoutComponent,
     DrawingTool,
     LayoutComponentType,
+    LayoutLayerId,
     OcrItem
 } from '../types/layout';
 import { Connector, Point, CanvasItem } from '../types';
@@ -51,6 +52,7 @@ import { layoutImageStore } from '../utils/LayoutImageStore';
 import { useLayoutComponentImages } from '../hooks/useLayoutComponentImages';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
 import { parseHtpnPointPhase, resolveUpstreamPhase, getLocalOutgoingPhase } from '../utils/NetworkAnalyzer';
+import { isEarthingConnector } from '../utils/PhaseCompatibility';
 import type { LayoutConnection } from '../types/layout';
 
 export interface LayoutCanvasRef {
@@ -66,6 +68,10 @@ export interface LayoutCanvasRef {
 const getSldConnectorColor = (connector: Connector, theme: string, allConnectors?: Connector[], allItems?: CanvasItem[]): string => {
     const useColor = ApplicationSettings.getSaveImageInColor();
     if (!useColor) return theme === 'dark' ? '#FFFFFF' : '#000000';
+
+    if (isEarthingConnector(connector)) {
+        return theme === 'dark' ? '#22C55E' : '#16A34A';
+    }
 
     const phase = connector.currentValues?.["Phase"];
     if (phase === "R") return '#FF4500';
@@ -141,6 +147,7 @@ const getLayoutConnectionColor = (
             (srcLayoutId === conn.targetId && dstLayoutId === conn.sourceId);
     });
     if (!match) return null;
+    if (isEarthingConnector(match)) return '#16A34A';
     const direct = match.currentValues?.['Phase'];
     const resolved = (direct && PHASE_COLORS[direct] ? direct : resolveUpstreamPhase(match, sldConnectors, sldItems));
     return PHASE_COLORS[resolved] || null;
@@ -270,6 +277,9 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
         removeStagingComponent,
         markStagingComponentPlaced,
         isStagingComponentPlaced,
+        // CPWD Layer visibility & overlays
+        visibleLayers,
+        showFireAlarmCoverage,
         // OCR Settings
         ocrSettings,
         setOcrSettings
@@ -590,6 +600,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
             targetPos: { x: number; y: number };
             key: string;
             color: string;
+            isEarthing: boolean;
             sourceId: string;
             targetId: string;
         }> = [];
@@ -611,6 +622,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
                 targetPos: dstPos,
                 key: `${srcLayoutId}-${dstLayoutId}-${connector.sourcePointKey}-${connector.targetPointKey}-${i}`,
                 color: getSldConnectorColor(connector, theme, sldConnectors, sldItems),
+                isEarthing: isEarthingConnector(connector),
                 sourceId: srcLayoutId,
                 targetId: dstLayoutId
             });
@@ -929,7 +941,13 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
             }
         }
 
+        const isCompLayerVisible = (type: LayoutComponentType): boolean => {
+            const layerId: LayoutLayerId = LAYOUT_COMPONENT_DEFINITIONS[type]?.layer ?? 'lighting_fans';
+            return visibleLayers[layerId] !== false;
+        };
+
         for (const comp of currentPlan.components) {
+            if (!isCompLayerVisible(comp.type)) continue;
             const def = LAYOUT_COMPONENT_DEFINITIONS[comp.type];
             const size = def?.realSizeMm
                 ? getScaledComponentSize(comp.type, ppm)
@@ -1193,9 +1211,11 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
         }
 
         if (tool === 'connection') {
-            // Find component at click point
+            // Find component at click point (ignore hidden layers)
             if (currentPlan) {
                 const clickedComponent = currentPlan.components.find(comp => {
+                    const layerId: LayoutLayerId = LAYOUT_COMPONENT_DEFINITIONS[comp.type]?.layer ?? 'lighting_fans';
+                    if (visibleLayers[layerId] === false) return false;
                     const def = LAYOUT_COMPONENT_DEFINITIONS[comp.type];
                     const radius = def.size.width / 2;
                     const dx = point.x - comp.position.x;
@@ -2382,7 +2402,17 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
     const renderConnections = (renderSelected: boolean) => {
         if (!currentPlan) return null;
 
-        const targets = currentPlan.connections.filter(c => selectedElementIds.includes(c.id) === renderSelected);
+        const compById = new Map(currentPlan.components.map(c => [c.id, c]));
+        const targets = currentPlan.connections.filter(c => {
+            if (selectedElementIds.includes(c.id) !== renderSelected) return false;
+            const fromComp = compById.get(c.sourceId);
+            const toComp = compById.get(c.targetId);
+            const fromLayer = fromComp ? (LAYOUT_COMPONENT_DEFINITIONS[fromComp.type]?.layer ?? 'lighting_fans') : null;
+            const toLayer = toComp ? (LAYOUT_COMPONENT_DEFINITIONS[toComp.type]?.layer ?? 'lighting_fans') : null;
+            if (fromLayer && visibleLayers[fromLayer] === false) return false;
+            if (toLayer && visibleLayers[toLayer] === false) return false;
+            return true;
+        });
 
         return targets.map(conn => {
             const isSelected = selectedElementIds.includes(conn.id);
@@ -2509,10 +2539,44 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
         });
     };
 
+    // Render IS 2189 Fire Alarm detector coverage overlay (7.5m smoke / 5.3m heat)
+    const renderFireAlarmCoverage = () => {
+        if (!currentPlan || !showFireAlarmCoverage || visibleLayers.fire_alarm === false) return null;
+        const ppm = currentPlan.pixelsPerMeter || 50;
+        const detectors = currentPlan.components.filter(
+            c => c.type === 'smoke_detector' || c.type === 'heat_detector'
+        );
+        if (detectors.length === 0) return null;
+
+        return detectors.map(det => {
+            const radiusMeters = det.type === 'heat_detector' ? 5.3 : 7.5;
+            const radiusPx = radiusMeters * ppm;
+            const strokeColor = det.type === 'heat_detector' ? '#ef4444' : '#f97316';
+            const fillColor = det.type === 'heat_detector' ? 'rgba(239, 68, 68, 0.08)' : 'rgba(249, 115, 22, 0.08)';
+            return (
+                <Circle
+                    key={`fa_cov_${det.id}`}
+                    x={det.position.x}
+                    y={det.position.y}
+                    radius={radiusPx}
+                    stroke={strokeColor}
+                    strokeWidth={1.25}
+                    dash={[6, 4]}
+                    fill={fillColor}
+                    listening={false}
+                />
+            );
+        });
+    };
+
     const renderComponents = (renderSelected: boolean) => {
         if (!currentPlan) return null;
 
-        const targets = currentPlan.components.filter(c => selectedElementIds.includes(c.id) === renderSelected);
+        const targets = currentPlan.components.filter(c => {
+            if (selectedElementIds.includes(c.id) !== renderSelected) return false;
+            const layerId: LayoutLayerId = LAYOUT_COMPONENT_DEFINITIONS[c.type]?.layer ?? 'lighting_fans';
+            return visibleLayers[layerId] !== false;
+        });
         const ppm = currentPlan.pixelsPerMeter || 50;
 
         return targets.map(comp => {
@@ -2681,7 +2745,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
         });
 
         return magicWires.map((wire, globalIndex) => {
-            const { sourcePos, targetPos, key, color } = wire;
+            const { sourcePos, targetPos, key, color, isEarthing } = wire;
             const isRelated = connectionHighlight.highlightedMagicWireKeys.has(key);
             const isDimmed = connectionHighlight.hasHighlight && !isRelated;
 
@@ -2775,7 +2839,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
                             lineJoin="round"
                             tension={0.5}
                             bezier={true}
-                            dash={isRelated ? undefined : [6, 4]}
+                            dash={isEarthing ? [8, 5] : (isRelated ? undefined : [6, 4])}
                             shadowColor={isRelated ? color : undefined}
                             shadowBlur={isRelated ? 8 : 0}
                             opacity={isRelated ? 1 : (isDimmed ? 0.4 : 0.9)}
@@ -2817,7 +2881,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
                         lineJoin="round"
                         tension={0.5}
                         bezier={true}
-                        dash={isRelated ? undefined : [6, 4]}
+                        dash={isEarthing ? [8, 5] : (isRelated ? undefined : [6, 4])}
                         shadowColor={isRelated ? color : undefined}
                         shadowBlur={isRelated ? 8 : 0}
                         opacity={isRelated ? 1 : (isDimmed ? 0.4 : 0.9)}
@@ -3146,6 +3210,9 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
 
                     {/* Magic Wires - AutoCAD-style SLD connection overlay */}
                     {renderMagicWires()}
+
+                    {/* IS 2189 Fire Alarm Detector Coverage Overlay */}
+                    {renderFireAlarmCoverage()}
 
                     {/* Unselected Layers (Bottom) */}
                     {showWalls && renderWalls(false)}

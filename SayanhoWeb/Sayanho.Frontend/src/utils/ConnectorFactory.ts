@@ -1,10 +1,15 @@
-import type { CanvasItem, CanvasSheet, Connector } from '../types';
+import type { CanvasItem, CanvasSheet, Connector, MaterialType } from '../types';
 import { api } from '../services/api';
+import { fetchProperties } from './api';
 import { DefaultRulesEngine } from './DefaultRulesEngine';
 import { sortOptionStringsAsc } from './sortUtils';
-import { validateConnectionPhase } from './PhaseCompatibility';
-
-type MaterialType = 'Cable' | 'Wiring';
+import {
+    allowsMultipleEarthConnections,
+    isEarthingPort,
+    isNeutralEarthPort,
+    normalizeEarthingDirection,
+    validateConnectionPhase
+} from './PhaseCompatibility';
 
 const getPortalMeta = (it: CanvasItem) => (it.properties?.[0] || {}) as Record<string, string>;
 
@@ -39,7 +44,7 @@ export async function createConnectorWithDefaults(args: {
     const classify = (item: CanvasItem, pointKey: string): 'in' | 'out' | 'other' => {
         const k = (pointKey || '').toLowerCase();
         if (k === 'in' || k.startsWith('in')) return 'in';
-        if (k === 'out' || k.startsWith('out')) return 'out';
+        if (k === 'out' || k.startsWith('out') || k === 'earth') return 'out';
         if (isPortal(item) && k === 'port') {
             const dir = getPortalDir(item);
             if (dir === 'in') return 'in';
@@ -51,7 +56,21 @@ export async function createConnectorWithDefaults(args: {
     const sType = classify(sourceItem, sourcePointKey);
     const tType = classify(targetItem, targetPointKey);
 
-    if (sType === 'in' && tType === 'out') {
+    const isEarthConn =
+        args.materialType === 'Earthing' ||
+        isEarthingPort(sourceItem, sourcePointKey) ||
+        isEarthingPort(targetItem, targetPointKey);
+
+    if (isEarthConn) {
+        const normalized = normalizeEarthingDirection(
+            { item: sourceItem, pointKey: sourcePointKey },
+            { item: targetItem, pointKey: targetPointKey }
+        );
+        sourceItem = normalized.source.item;
+        sourcePointKey = normalized.source.pointKey;
+        targetItem = normalized.target.item;
+        targetPointKey = normalized.target.pointKey;
+    } else if (sType === 'in' && tType === 'out') {
         const tmpItem = sourceItem;
         sourceItem = targetItem;
         targetItem = tmpItem;
@@ -71,6 +90,10 @@ export async function createConnectorWithDefaults(args: {
     }
 
     const pointAlreadyUsed = (itemId: string, pointKey: string) => {
+        const item = itemId === sourceItem.uniqueID ? sourceItem : (itemId === targetItem.uniqueID ? targetItem : undefined);
+        if (item && allowsMultipleEarthConnections(item, pointKey)) {
+            return false;
+        }
         return activeSheet.storedConnectors.some(c => {
             const sid = c.sourceItem?.uniqueID;
             const tid = c.targetItem?.uniqueID;
@@ -150,18 +173,53 @@ export async function createConnectorWithDefaults(args: {
 
     maybeMirrorFromCounterpart();
 
+    const effectiveMaterial: MaterialType = isEarthConn ? 'Earthing' : args.materialType;
     let apiData: Awaited<ReturnType<typeof api.getMaterialProperties>> | null = null;
     if (!forceVirtual) {
         try {
-            apiData = await api.getMaterialProperties(args.materialType);
-            if (apiData.properties && apiData.properties.length > 0) {
+            apiData = await api.getMaterialProperties(effectiveMaterial);
+            if (effectiveMaterial === 'Earthing') {
+                const allEarthRows = apiData.properties || [];
+                const conductorRows = allEarthRows.filter(row =>
+                    (row['Unit'] || '').trim().toLowerCase() === 'meter' &&
+                    !(row['Type'] || '').toLowerCase().includes('busbar')
+                );
+                const pool = conductorRows.length > 0 ? conductorRows : allEarthRows;
+                const isNeutral = isNeutralEarthPort(sourcePointKey) || isNeutralEarthPort(targetPointKey);
+                const heavyNames = new Set([
+                    'VCB Panel', 'Transformer', 'DG Set', 'LT Cubical Panel',
+                    'Busbar Chamber', 'Earth Busbar', 'Lightning Conductor'
+                ]);
+                const isHeavy = heavyNames.has(sourceItem.name) || heavyNames.has(targetItem.name);
+
+                let picked: Record<string, string> | undefined;
+                if (isNeutral) {
+                    picked = pool.find(r => (r['Type'] || '').includes('Surface / Recess Earth Strip (Copper)'))
+                        || pool.find(r => (r['Type'] || '').toLowerCase().includes('copper strip'));
+                } else if (isHeavy) {
+                    picked = pool.find(r => (r['Type'] || '').includes('Surface / Recess Earth Strip (GI)'))
+                        || pool.find(r => (r['Size / Spec'] || '').toLowerCase().includes('25x5 mm gi strip'));
+                } else {
+                    picked = pool.find(r => (r['Type'] || '').includes('Surface / Recess Loop Earthing (GI Wire)'))
+                        || pool.find(r => (r['Size / Spec'] || '').toLowerCase().includes('6 swg gi wire'));
+                }
+                picked ??= pool[0];
+                if (picked) {
+                    properties = {
+                        ...picked,
+                        'Earthing Role': isNeutral ? 'System Earthing (Neutral)' : 'Body Earthing (Protective)'
+                    };
+                }
+                alternativeCompany1 = apiData.alternativeCompany1 || '';
+                alternativeCompany2 = apiData.alternativeCompany2 || '';
+            } else if (apiData.properties && apiData.properties.length > 0) {
                 properties = apiData.properties[0];
                 alternativeCompany1 = apiData.alternativeCompany1 || '';
                 alternativeCompany2 = apiData.alternativeCompany2 || '';
                 laying = (apiData.laying || {}) as Record<string, string>;
             }
         } catch (e: any) {
-            warnings.push(e?.message ? `Failed to load ${args.materialType} defaults: ${e.message}` : `Failed to load ${args.materialType} defaults`);
+            warnings.push(e?.message ? `Failed to load ${effectiveMaterial} defaults: ${e.message}` : `Failed to load ${effectiveMaterial} defaults`);
         }
     }
 
@@ -169,7 +227,7 @@ export async function createConnectorWithDefaults(args: {
         const downstreamItem = targetItem;
         const downstreamProps = downstreamItem.properties?.[0] || {};
 
-        const usedMaterial: MaterialType = materialOverride || args.materialType;
+        const usedMaterial: MaterialType = materialOverride || effectiveMaterial;
 
         if (!forceVirtual && usedMaterial === 'Cable') {
             const dynamicDefaults = DefaultRulesEngine.getConnectorDefaultsForTarget(
@@ -177,40 +235,73 @@ export async function createConnectorWithDefaults(args: {
                 downstreamItem.name,
                 downstreamProps
             );
-            if (dynamicDefaults.properties['Core']) {
-                properties['Core'] = dynamicDefaults.properties['Core'];
+            const desiredCore = dynamicDefaults.properties['Core'];
+            if (desiredCore && desiredCore !== properties['Core']) {
+                try {
+                    const allCable = await fetchProperties('Cable');
+                    const matched = (allCable.properties || []).find(row =>
+                        row['Core'] === desiredCore &&
+                        (!properties['Conductor'] || row['Conductor'] === properties['Conductor']) &&
+                        (!properties['Armoured'] || row['Armoured'] === properties['Armoured'])
+                    ) || (allCable.properties || []).find(row => row['Core'] === desiredCore);
+                    if (matched) {
+                        properties = { ...matched };
+                    } else {
+                        properties['Core'] = desiredCore;
+                    }
+                } catch {
+                    properties['Core'] = desiredCore;
+                }
             }
         }
 
-        if (!forceVirtual && usedMaterial === 'Wiring' && apiData?.properties) {
-            const phaseType = DefaultRulesEngine.getItemPhaseType(downstreamItem.name, downstreamProps);
-            const isExcluded = DefaultRulesEngine.isExcludedFromPhaseLogic(downstreamItem.name);
-
-            if (!isExcluded) {
-                const availableSizes: string[] = (apiData.properties || [])
-                    .map((p: any) => p['Conductor Size'])
-                    .filter((s: any) => s && typeof s === 'string');
-
-                let targetConductorSize: string | null = null;
-
-                if (phaseType === 'three-phase') {
-                    const threePhasePattern = /^3 x \d+(\.\d+)? \+ 2 x \d+(\.\d+)? sq\.mm$/;
-                    const matchingSizes = availableSizes.filter(s => threePhasePattern.test(s));
-                    if (matchingSizes.length > 0) {
-                        const sorted = sortOptionStringsAsc(Array.from(new Set(matchingSizes)));
-                        targetConductorSize = sorted[0] || null;
-                    }
-                } else {
-                    const singlePhasePattern = /^2 x \d+(\.\d+)? \+ 1 x \d+(\.\d+)? sq\.mm$/;
-                    const matchingSizes = availableSizes.filter(s => singlePhasePattern.test(s));
-                    if (matchingSizes.length > 0) {
-                        const sorted = sortOptionStringsAsc(Array.from(new Set(matchingSizes)));
-                        targetConductorSize = sorted[0] || null;
-                    }
+        if (!forceVirtual && usedMaterial === 'Wiring') {
+            let wiringCatalog = apiData?.properties;
+            try {
+                const allWiring = await fetchProperties('Wiring');
+                if (allWiring.properties?.length) {
+                    wiringCatalog = allWiring.properties;
                 }
+            } catch { /* use apiData fallback */ }
 
-                if (targetConductorSize) {
-                    properties['Conductor Size'] = targetConductorSize;
+            if (wiringCatalog) {
+                const phaseType = DefaultRulesEngine.getItemPhaseType(downstreamItem.name, downstreamProps);
+                const isExcluded = DefaultRulesEngine.isExcludedFromPhaseLogic(downstreamItem.name);
+
+                if (!isExcluded) {
+                    const availableSizes: string[] = wiringCatalog
+                        .map((p: any) => p['Conductor Size'])
+                        .filter((s: any) => s && typeof s === 'string');
+
+                    let targetConductorSize: string | null = null;
+
+                    if (phaseType === 'three-phase') {
+                        const threePhasePattern = /^(3|4)\s*x\s*\d+(\.\d+)?\s*\+\s*2\s*x\s*\d+(\.\d+)?\s*(ECC|sq\.mm)/i;
+                        const matchingSizes = availableSizes.filter(s => threePhasePattern.test(s));
+                        if (matchingSizes.length > 0) {
+                            const sorted = sortOptionStringsAsc(Array.from(new Set(matchingSizes)));
+                            targetConductorSize = sorted[0] || null;
+                        }
+                    } else {
+                        const singlePhasePattern = /^2\s*x\s*\d+(\.\d+)?\s*\+\s*1\s*x\s*\d+(\.\d+)?\s*(ECC|sq\.mm)/i;
+                        const matchingSizes = availableSizes.filter(s => singlePhasePattern.test(s));
+                        if (matchingSizes.length > 0) {
+                            const sorted = sortOptionStringsAsc(Array.from(new Set(matchingSizes)));
+                            targetConductorSize = sorted[0] || null;
+                        }
+                    }
+
+                    if (targetConductorSize) {
+                        const matched = wiringCatalog.find((p: any) =>
+                            p['Conductor Size'] === targetConductorSize &&
+                            (!properties['Conduit'] || p['Conduit'] === properties['Conduit'])
+                        ) || wiringCatalog.find((p: any) => p['Conductor Size'] === targetConductorSize);
+                        if (matched) {
+                            properties = { ...matched };
+                        } else {
+                            properties['Conductor Size'] = targetConductorSize;
+                        }
+                    }
                 }
             }
         }
@@ -236,7 +327,7 @@ export async function createConnectorWithDefaults(args: {
         laying,
         accessories: [],
         length: forceLengthZero ? 0 : 0,
-        materialType: materialOverride || args.materialType,
+        materialType: materialOverride || effectiveMaterial,
         isVirtual: forceVirtual
     };
 

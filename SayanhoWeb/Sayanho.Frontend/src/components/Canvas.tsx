@@ -27,6 +27,13 @@ import { fetchProperties } from '../utils/api';
 import { createConnectorWithDefaults } from '../utils/ConnectorFactory';
 import { LayoutConnectionPreview } from './LayoutConnectionPreview';
 import { parseHtpnPointPhase, resolveUpstreamPhase, getLocalOutgoingPhase } from '../utils/NetworkAnalyzer';
+import {
+    allowsMultipleEarthConnections,
+    isEarthingConnector,
+    isEarthingItem,
+    isEarthingPort,
+    normalizeEarthingDirection
+} from '../utils/PhaseCompatibility';
 
 const PHASE_COLORS: Record<string, string> = {
     R: '#FF4500', // OrangeRed
@@ -37,6 +44,10 @@ const PHASE_COLORS: Record<string, string> = {
 const getPhaseColor = (connector: Connector, theme: string, allConnectors?: Connector[], allItems?: CanvasItem[]): string => {
     const useColor = ApplicationSettings.getSaveImageInColor();
     if (!useColor) return theme === 'dark' ? '#FFFFFF' : '#000000';
+
+    if (isEarthingConnector(connector)) {
+        return theme === 'dark' ? '#22C55E' : '#16A34A';
+    }
 
     if (connector.currentValues && connector.currentValues["Phase"]) {
         const phase = connector.currentValues["Phase"];
@@ -162,7 +173,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         updateSheet, deleteItem, addConnector, selectedConnectorIndices, selectConnector, setEditMode, takeSnapshot,
         copySelection, pasteSelection, copyConnectorProperties, pasteConnectorProperties,
         rotateItem, flipItemVertically, flipItemHorizontally, updateItemProperties, updateItemTransform,
-        copiedItems, copiedConnectorProperties, showCurrentValues,
+        copiedItems, copiedConnectorProperties, showCurrentValues, showEarthing,
         // Portal helpers
         isNetLabelUnique, createPortal, createPairedPortal, getPortalsByNetId, countConnectorsForItem,
         // Navigation
@@ -390,44 +401,37 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
             const bounds = calculateContentBounds();
             if (!bounds) return;
 
-            const padding = 50;
-            const boundsWidth = bounds.width + padding * 2;
-            const boundsHeight = bounds.height + padding * 2;
-
             const stage = stageRef.current?.getStage();
             if (!stage) return;
 
-            // Container size (visible area)
             const stageWidth = stage.width();
             const stageHeight = stage.height();
 
-            // Calculate scale to fit
-            const scaleX = stageWidth / boundsWidth;
-            const scaleY = stageHeight / boundsHeight;
-            let newScale = Math.min(scaleX, scaleY);
+            // Reserve clearance for top header bar (~52px), bottom sheet tabs (~48px),
+            // and floating sidebars on wider viewports so fitted items are never occluded.
+            const padTop = 64;
+            const padBottom = 56;
+            const padLeft = stageWidth > 900 ? 228 : 40;
+            const padRight = stageWidth > 900 ? 228 : 40;
+            const availWidth = Math.max(200, stageWidth - padLeft - padRight);
+            const availHeight = Math.max(180, stageHeight - padTop - padBottom);
 
-            // Clamp scale (don't zoom in too much for small items, don't zoom out too far)
-            newScale = Math.max(0.1, Math.min(newScale, 1.5)); // Max 1.5x to avoid looking huge
+            const contentW = Math.max(1, bounds.width + 60);
+            const contentH = Math.max(1, bounds.height + 60);
 
-            // Calculate position to center the content
-            // The content top-left is at (bounds.minX - padding, bounds.minY - padding)
-            // We want to move that point to be centered
+            let newScale = Math.min(availWidth / contentW, availHeight / contentH);
+            newScale = Math.max(0.1, Math.min(newScale, 1.5));
 
-            // Center of bounds in world coordinates
             const boundsCenterX = bounds.minX + bounds.width / 2;
             const boundsCenterY = bounds.minY + bounds.height / 2;
-
-            // Center of viewport in world coordinates (if we want it centered)
-            // Viewport center in screen pixels is (stageWidth/2, stageHeight/2)
-            // World pos = (ScreenPos - StagePos) / Scale
-            // We want: ScreenPos = StagePos + WorldPos * Scale
-            // StagePos = ScreenPos - WorldPos * Scale
-
-            const newX = (stageWidth / 2) - (boundsCenterX * newScale);
-            const newY = (stageHeight / 2) - (boundsCenterY * newScale);
+            const visibleCenterX = padLeft + availWidth / 2;
+            const visibleCenterY = padTop + availHeight / 2;
 
             setScale(newScale);
-            setPosition({ x: newX, y: newY });
+            setPosition({
+                x: visibleCenterX - boundsCenterX * newScale,
+                y: visibleCenterY - boundsCenterY * newScale
+            });
         }
     }));
 
@@ -748,13 +752,14 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         }
 
         // Initialize Distribution Boards and Switches
-        if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber"].includes(newItem.name)) {
+        if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System"].includes(newItem.name)) {
             if (!newItem.properties[0]) newItem.properties[0] = {};
-            let wayVal = newItem.properties[0]["Way"];
-            if (!wayVal || wayVal.includes(',')) {
-                if (newItem.name === "SPN DB") wayVal = "2+4";
-                else wayVal = "4";
-                newItem.properties[0]["Way"] = wayVal;
+            if (["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
+                let wayVal = newItem.properties[0]["Way"];
+                if (!wayVal || wayVal.includes(',')) {
+                    wayVal = newItem.name === "SPN DB" ? "6 way (2+4)" : "4 way (4+12)";
+                    newItem.properties[0]["Way"] = wayVal;
+                }
             }
 
             try {
@@ -820,11 +825,12 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                 newItem.size = geometry.size;
                 newItem.connectionPoints = geometry.connectionPoints;
             }
+        }
 
-            if (newItem.svgContent) {
-                const updatedSvg = updateItemVisuals(newItem);
-                if (updatedSvg) newItem.svgContent = updatedSvg;
-            }
+        // Sync SVG visuals (rating/capacity/type labels) for every placed component
+        if (newItem.svgContent) {
+            const updatedSvg = updateItemVisuals(newItem);
+            if (updatedSvg) newItem.svgContent = updatedSvg;
         }
 
         // PHASE 1.1: Ensure every SLD item has a canonical _layoutComponentId
@@ -951,7 +957,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         const classify = (item: any, key: string): 'in' | 'out' | 'other' => {
             const k = (key || '').toLowerCase();
             if (k === 'in' || k.startsWith('in')) return 'in';
-            if (k === 'out' || k.startsWith('out')) return 'out';
+            if (k === 'out' || k.startsWith('out') || k === 'earth') return 'out';
             if (isPortal(item) && k === 'port') {
                 const dir = getDir(item);
                 if (dir === 'in') return 'in';
@@ -962,6 +968,34 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
 
         const sType = classify(sourceItem, sourceKey);
         const tType = classify(targetItem, targetKey);
+
+        const srcIsEarth = isEarthingPort(sourceItem, sourceKey);
+        const dstIsEarth = isEarthingPort(targetItem, targetKey);
+        const isLpsToEarth =
+            (sourceItem.name === 'Lightning Conductor' && isEarthingItem(targetItem)) ||
+            (isEarthingItem(sourceItem) && targetItem.name === 'Lightning Conductor');
+
+        if (srcIsEarth || dstIsEarth) {
+            if (!(srcIsEarth && dstIsEarth) && !isLpsToEarth) {
+                alert('Invalid earthing connection. Earthing terminals can only connect to Earthing Pits, Earth Busbars, or loop earth terminals — never to live phase/neutral power ports.');
+                setLayoutConnectionPreview(null);
+                return;
+            }
+            const normalized = normalizeEarthingDirection(
+                { item: sourceItem, pointKey: sourceKey },
+                { item: targetItem, pointKey: targetKey }
+            );
+            sourceItem = normalized.source.item;
+            sourceId = sourceItem.uniqueID;
+            sourceKey = normalized.source.pointKey;
+            targetItem = normalized.target.item;
+            targetId = targetItem.uniqueID;
+            targetKey = normalized.target.pointKey;
+
+            setLayoutConnectionPreview({ sourceId, targetId });
+            finalizeConnection(sourceId, sourceKey, targetId, targetKey, 'Earthing');
+            return;
+        }
 
         if (sType === 'in' && tType === 'out') {
             const tmpItem = sourceItem;
@@ -985,20 +1019,21 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         // view always shows the same direction as the SLD connection.
         setLayoutConnectionPreview({ sourceId, targetId });
 
-        // Check if this is a special connection (Point Switch Board or Avg. 5A Switch Board)
-        const isSpecialConnection =
+        // Outgoing connections from switchboards are fixed per-point wiring;
+        // incoming submain feeders into a switchboard default to CPWD DSR 1.14 FRLS Wiring.
+        const isPointWiring =
             sourceItem.name === "Point Switch Board" ||
+            sourceItem.name === "Avg. 5A Switch Board";
+        const isSubmainToSwitchBoard =
             targetItem.name === "Point Switch Board" ||
-            sourceItem.name === "Avg. 5A Switch Board" ||
             targetItem.name === "Avg. 5A Switch Board";
 
         // Skip material selection if this connection involves an 'in' portal (mirrors properties)
         const involvesInPortal = (isPortal(sourceItem) && getDir(sourceItem) === 'in') ||
             (isPortal(targetItem) && getDir(targetItem) === 'in');
 
-        if (isSpecialConnection || involvesInPortal) {
-            // Create connection directly without material selection
-            finalizeConnection(sourceId, sourceKey, targetId, targetKey, 'Cable');
+        if (isPointWiring || isSubmainToSwitchBoard || involvesInPortal) {
+            finalizeConnection(sourceId, sourceKey, targetId, targetKey, isSubmainToSwitchBoard ? 'Wiring' : 'Cable');
         } else {
             // Show material selection dialog
             setPendingConnection({ sourceId, sourceKey, targetId, targetKey });
@@ -1006,7 +1041,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         }
     };
 
-    const finalizeConnection = async (sourceId: string, sourceKey: string, targetId: string, targetKey: string, materialType: 'Cable' | 'Wiring') => {
+    const finalizeConnection = async (sourceId: string, sourceKey: string, targetId: string, targetKey: string, materialType: 'Cable' | 'Wiring' | 'Earthing') => {
         const sourceItem = currentSheet?.canvasItems.find(i => i.uniqueID === sourceId);
         const targetItem = currentSheet?.canvasItems.find(i => i.uniqueID === targetId);
 
@@ -1037,7 +1072,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         }
     };
 
-    const handleMaterialSelect = (material: 'Cable' | 'Wiring') => {
+    const handleMaterialSelect = (material: 'Cable' | 'Wiring' | 'Earthing') => {
         if (pendingConnection) {
             finalizeConnection(
                 pendingConnection.sourceId,
@@ -1271,6 +1306,12 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
 
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+            if (e.defaultPrevented) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+            // Never run canvas delete/select-all/copy shortcuts while a modal dialog is open
+            if (document.querySelector('[data-modal-open="true"], .fixed.inset-0.bg-black\\/50, .fixed.inset-0.z-\\[100\\], .fixed.inset-0.z-\\[1100\\]')) return;
+
             if (e.key === 'Delete') {
                 handleDelete();
             }
@@ -1287,8 +1328,6 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                 copySelection();
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'v') {
-                // Paste at mouse position? Or center?
-                // For shortcut, maybe center of screen or offset from original
                 pasteSelection();
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
@@ -1300,6 +1339,10 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [selectedItemIds, selectedConnectorIndices, clickStart, dragStart, selectionBox]);
 
+    const renderShowEarthing = isExporting
+        ? ApplicationSettings.getShowEarthing()
+        : showEarthing;
+
     // Helper to calculate all paths for rendering
     const calculatedPaths = React.useMemo(() => {
         if (!currentSheet) return [];
@@ -1309,6 +1352,10 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
             const targetItem = currentSheet.canvasItems.find(ci => ci.uniqueID === connector.targetItem.uniqueID) || connector.targetItem;
 
             const updatedConnector = { ...connector, sourceItem, targetItem };
+
+            if (!renderShowEarthing && isEarthingConnector(updatedConnector)) {
+                return { points: [], connector: updatedConnector };
+            }
 
             // CRITICAL SENTRY: Check if connection points exist on the items
             // This prevents crashes when an item's configuration changes (re-rendering connection points)
@@ -1336,7 +1383,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
             existingPaths.push(result.points);
             return { ...result, connector: updatedConnector };
         });
-    }, [currentSheet?.storedConnectors, currentSheet?.canvasItems]);
+    }, [currentSheet?.storedConnectors, currentSheet?.canvasItems, renderShowEarthing]);
 
     // Background Pattern Style
     const backgroundStyle: React.CSSProperties = {
@@ -1356,7 +1403,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
     return (
         <div
             ref={containerRef}
-            className="flex-1 overflow-hidden relative h-full"
+            className="w-full h-full flex-1 overflow-hidden relative"
             style={backgroundStyle}
             onDrop={handleDrop}
             onDragOver={handleDragOver}
@@ -1468,6 +1515,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                 <Layer>
                     {/* Connectors */}
                     {calculatedPaths.map((pathData, i) => {
+                        if (!renderShowEarthing && isEarthingConnector(pathData.connector)) return null;
                         const pts = pathData.points.flatMap(p => [p.x, p.y]);
                         return (
                             <Group key={i}
@@ -1519,6 +1567,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                                     points={pts}
                                     stroke={selectedConnectorIndices.includes(i) ? "#2563eb" : getPhaseColor(pathData.connector, theme, currentSheet?.storedConnectors, currentSheet?.canvasItems)}
                                     strokeWidth={selectedConnectorIndices.includes(i) ? 3 : 2}
+                                    dash={isEarthingConnector(pathData.connector) ? [8, 5] : undefined}
                                     lineJoin="round"
                                     lineCap="round"
                                     listening={false}
@@ -1533,7 +1582,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                                         const dx = end.x - start.x;
                                         const dy = end.y - start.y;
                                         const dist = Math.sqrt(dx * dx + dy * dy);
-                                        if (dist < 20) return null; // Min distance for arrow
+                                        if (dist < 20 || isEarthingConnector(pathData.connector)) return null; // Min distance / skip arrow on earthing lines
 
                                         const midX = (start.x + end.x) / 2;
                                         const midY = (start.y + end.y) / 2;
@@ -1577,6 +1626,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
 
                                     // Calculate midpoint of the connector for text placement
                                     const midIndex = Math.floor(pathData.points.length / 2);
+                                    if (isEarthingConnector(pathData.connector)) return null;
                                     const midPoint = pathData.points[midIndex];
 
                                     let currentText = "";
@@ -1610,14 +1660,18 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                     })}
 
                     {/* Temporary connection line */}
-                    {tempLine && (
-                        <Line
-                            points={tempLine}
-                            stroke="#3b82f6"
-                            strokeWidth={2 / scale}
-                            dash={[10, 5]}
-                        />
-                    )}
+                    {tempLine && (() => {
+                        const dragItem = dragStart ? currentSheet?.canvasItems.find(ci => ci.uniqueID === dragStart.itemId) : undefined;
+                        const isTempEarthing = !!(dragItem && dragStart && (isEarthingPort(dragItem, dragStart.pointKey) || isEarthingItem(dragItem)));
+                        return (
+                            <Line
+                                points={tempLine}
+                                stroke={isTempEarthing ? (theme === 'dark' ? '#22C55E' : '#16A34A') : '#3b82f6'}
+                                strokeWidth={2 / scale}
+                                dash={isTempEarthing ? [8, 5] : [10, 5]}
+                            />
+                        );
+                    })()}
 
                     {/* Selection Box */}
                     {selectionBox && (
@@ -1653,7 +1707,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
                     ))}
 
                     {/* Items (non-text) */}
-                    {currentSheet?.canvasItems.filter(item => item.name !== "Text").map((item) => (
+                    {currentSheet?.canvasItems.filter(item => item.name !== "Text" && (renderShowEarthing || !isEarthingItem(item))).map((item) => (
                         <ItemComponent
                             key={item.uniqueID}
                             item={item}

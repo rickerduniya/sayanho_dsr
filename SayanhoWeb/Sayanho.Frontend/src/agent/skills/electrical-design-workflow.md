@@ -41,14 +41,21 @@ in order. Do not skip ahead: later phases depend on ids produced by earlier ones
    `type` must be exactly one of: `bedroom` `living_room` `kitchen` `bathroom`
    `toilet` `balcony` `corridor` `staircase` `utility` `office` `dining`
    `storage` `pooja` `foyer` `veranda` `terrace` `pantry` `laundry` `dressing`
-   `parking` `other`. Type by **use, not by label** — the common traps are:
+   `parking` `substation_room` `electrical_shaft` `conference_hall`
+   `classroom_lab` `server_it_room` `outdoor_campus` `other`. Type by **use,
+   not by label** — the common traps are:
    `living` → `living_room`; `bath` → `bathroom`; hall/passage → `corridor`
    (unless furnished, then `living_room`); sit-out/porch/portico → `veranda`;
    open terrace/courtyard → `terrace`; walk-in wardrobe/closet → `dressing`;
    wash area → `laundry`; powder room → `toilet` (a WC-only room must never
    get a geyser); servery → `pantry`; covered parking/garage → `parking`;
-   entrance lobby/vestibule → `foyer`. Anything else invalid fails the whole
-   call — never guess a value outside the list.
+   entrance lobby/vestibule → `foyer`; transformer/HT/DG room → `substation_room`;
+   vertical riser shaft → `electrical_shaft`; board/meeting room → `conference_hall`;
+   lecture hall/computer lab → `classroom_lab`; data/rack/UPS room → `server_it_room`;
+   yard/street/gate area → `outdoor_campus`. Anything else invalid fails the
+   whole call — never guess a value outside the 27-type list.
+   If the plan has commercial/institutional rooms, substations, lifts, standby
+   power, or fire alarm requirements, also load `cpwd-commercial-systems`.
 
 **Milestone: report the room list with areas, plus any detection discrepancies you
 found, before placing anything.**
@@ -114,8 +121,9 @@ estimates. Then place, in this order:
    hallway, close to the rooms it serves.
 2. `htpn_db` — feeds the SPN DBs and every dedicated appliance circuit. Position
    near the service entry.
-3. `vtpn_db` — **only if you need more than one HTPN.** Feeds the HTPNs.
-4. `source` — one per building, at the service entry point.
+3. `vtpn_db` — **only if you need more than one HTPN** or heavy 3-phase feeders (such as `Lifts` or `cassette_ac`). Feeds the HTPNs.
+4. Commercial / Institutional additions (load `cpwd-commercial-systems` when present): `lt_cubical_panel`, `rising_mains` (in `electrical_shaft`), `busbar_chamber`, `dg_set` + `change_over`, `apfc_panel`, `ups`, `vcb_panel`, `transformer`, `cable_tray`, `earthing_station`, `lightning_conductor`, and FDA `facp` / detectors.
+5. `source` — one per building, at the service entry point (or behind `VCB Panel` → `Transformer` → `LT Cubical Panel` in HT substation schemes).
 
 **Milestone: report the board schedule (type, way count, what each feeds) before
 generating the SLD.**
@@ -165,11 +173,13 @@ generating the SLD.**
 
 1. `layout_validate` — catches loads with no symbol, loads fed by nothing,
    components outside every room, **schematic symbols with no Layout component**,
-   and work left in either "Unplaced" tray.
+   and work left in either "Unplaced" tray. For buildings with fire detection,
+   also run `layout_validate_fire_alarm`.
 2. `validate_diagram` — catches SLD structural problems. Note that it passes
    trivially on an empty sheet, so check `totalItems` too; "valid" and "empty" are
    not the same thing.
 3. `analyze_diagram` — load and phase figures.
+4. `get_cpwd_estimate_summary` — optional (run when user asks for costs, BOQ totals, or commercial estimate): returns Sub-Head cost totals (`SH-I`..`SH-VII`), DSR 2025 vs Dept SoR 2026 split, Contingency 3%, and Say Rs.
 4. Fix every error. Report remaining warnings honestly rather than claiming
    success.
 

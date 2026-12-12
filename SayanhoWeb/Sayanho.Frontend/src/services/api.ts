@@ -193,15 +193,78 @@ const hashString = (str: string): string => {
     return (hash >>> 0).toString(16);
 };
 
+const inFlightRequests = new Map<string, Promise<any>>();
+
+const coalesceRequest = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const existing = inFlightRequests.get(key);
+    if (existing) return existing;
+    const p = fn().finally(() => {
+        inFlightRequests.delete(key);
+    });
+    inFlightRequests.set(key, p);
+    return p;
+};
+
+let memoryItemsCatalog: ItemData[] | null = null;
+
+type CpwdEstimatePayloadOptions = {
+    options?: {
+        nameOfWork?: string;
+        referenceMemo?: string;
+        costIndexFactor?: number;
+        contingencyPercentage?: number;
+        taxParityMode?: string;
+    };
+    rooms?: Array<{
+        floorName: string;
+        roomName: string;
+        roomType: string;
+        areaSqm: number;
+        areaSqft: number;
+        components: Array<{ type: string; name: string; count: number; wattage: number }>;
+    }>;
+};
+
+async function postCpwdEstimateRequest(
+    sheets: CanvasSheet[],
+    cpwdRequest: CpwdEstimatePayloadOptions | undefined,
+    mode: 'workbook' | 'summary'
+) {
+    const electricalSheets = filterTextBoxesFromSheets(sheets);
+    const optimizedSheets = stripSheetsForApi(electricalSheets);
+    const useCpwdEndpoint = Boolean(cpwdRequest) || mode === 'summary';
+    const payload = useCpwdEndpoint
+        ? { sheets: optimizedSheets, options: cpwdRequest?.options, rooms: cpwdRequest?.rooms }
+        : optimizedSheets;
+
+    logPayloadStats(electricalSheets, payload, mode === 'summary' ? 'generateEstimateSummary' : 'generateEstimate');
+    const compressed = await compressPayload(payload);
+
+    const endpoint = mode === 'summary'
+        ? `${API_URL}/estimate/cpwd/summary`
+        : `${API_URL}/estimate${useCpwdEndpoint ? '/cpwd' : ''}`;
+
+    const response = await axios.post(endpoint, compressed, {
+        headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Encoding': 'gzip'
+        },
+        ...(mode === 'workbook' ? { responseType: 'blob' as const } : {}),
+        tracePayload: payload
+    } as any);
+
+    return response.data;
+}
+
 export const api = {
     getItems: async (): Promise<ItemData[]> => {
-        const cacheKey = CacheService.generateKey('items');
-        const cached = CacheService.get<ItemData[]>(cacheKey);
-        if (cached) return cached;
+        if (memoryItemsCatalog) return memoryItemsCatalog;
 
-        const response = await axios.get(`${API_URL}/items`);
-        CacheService.set(cacheKey, response.data);
-        return response.data;
+        return coalesceRequest('memory_items_catalog', async () => {
+            const response = await axios.get(`${API_URL}/items`);
+            memoryItemsCatalog = response.data;
+            return response.data;
+        });
     },
 
     getItemProperties: async (name: string, condition: number = 1): Promise<{
@@ -217,11 +280,13 @@ export const api = {
         }>(cacheKey);
         if (cached) return cached;
 
-        const response = await axios.get(`${API_URL}/items/properties`, {
-            params: { name, condition }
+        return coalesceRequest(cacheKey, async () => {
+            const response = await axios.get(`${API_URL}/items/properties`, {
+                params: { name, condition }
+            });
+            CacheService.set(cacheKey, response.data);
+            return response.data;
         });
-        CacheService.set(cacheKey, response.data);
-        return response.data;
     },
 
     getMaterialProperties: async (materialType: string): Promise<{
@@ -352,25 +417,50 @@ export const api = {
         await axios.delete(`${API_URL}/diagram/${encodeURIComponent(projectId)}`);
     },
 
-    generateEstimate: async (sheets: CanvasSheet[]) => {
-        // Filter out text boxes - they're not electrical components
-        const electricalSheets = filterTextBoxesFromSheets(sheets);
-        const optimizedSheets = stripSheetsForApi(electricalSheets);
+    generateEstimate: async (
+        sheets: CanvasSheet[],
+        cpwdRequest?: {
+            options?: {
+                nameOfWork?: string;
+                referenceMemo?: string;
+                costIndexFactor?: number;
+                contingencyPercentage?: number;
+                taxParityMode?: string;
+            };
+            rooms?: Array<{
+                floorName: string;
+                roomName: string;
+                roomType: string;
+                areaSqm: number;
+                areaSqft: number;
+                components: Array<{ type: string; name: string; count: number; wattage: number }>;
+            }>;
+        }
+    ) => {
+        return postCpwdEstimateRequest(sheets, cpwdRequest, 'workbook');
+    },
 
-        logPayloadStats(electricalSheets, optimizedSheets, 'generateEstimate');
-
-        const compressed = await compressPayload(optimizedSheets);
-        console.log(`[Payload] generateEstimate: compressed to ${(compressed.size / 1024).toFixed(1)}KB`);
-
-        const response = await axios.post(`${API_URL}/estimate`, compressed, {
-            headers: {
-                'Content-Type': 'application/octet-stream',
-                'Content-Encoding': 'gzip'
-            },
-            responseType: 'blob',
-            tracePayload: optimizedSheets // Pass uncompressed data for tracing
-        } as any);
-        return response.data;
+    generateEstimateSummary: async (
+        sheets: CanvasSheet[],
+        cpwdRequest?: {
+            options?: {
+                nameOfWork?: string;
+                referenceMemo?: string;
+                costIndexFactor?: number;
+                contingencyPercentage?: number;
+                taxParityMode?: string;
+            };
+            rooms?: Array<{
+                floorName: string;
+                roomName: string;
+                roomType: string;
+                areaSqm: number;
+                areaSqft: number;
+                components: Array<{ type: string; name: string; count: number; wattage: number }>;
+            }>;
+        }
+    ) => {
+        return postCpwdEstimateRequest(sheets, cpwdRequest, 'summary');
     },
 
     downloadVoltageDropReport: async (sheets: CanvasSheet[]) => {

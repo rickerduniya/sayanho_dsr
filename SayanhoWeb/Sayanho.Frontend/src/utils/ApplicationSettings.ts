@@ -4,10 +4,18 @@ export interface AppSettings {
     safetyMarginPercentage: number;
     voltageDropEnabled: boolean;
     maxVoltageDropPercentage: number;
+    maxLightingVoltageDropPercentage?: number;
+    maxPowerVoltageDropPercentage?: number;
+    costIndexFactor?: number;
+    contingencyPercentage?: number;
+    taxParityMode?: 'CPWD_TaxInclusive' | 'Dept_TaxExclusive';
+    estimateNameOfWork?: string;
+    estimateReferenceMemo?: string;
     diversificationFactors: Record<string, number>;
     saveImageInColor: boolean;
     showCurrentValues: boolean;
     showCableSpecs: boolean;
+    showEarthing: boolean;
     connectorSpecTextFontSize: number;
     sldDownstreamGapFactor: number;
     aiSettings: {
@@ -57,19 +65,36 @@ export interface AppSettings {
 const DEFAULT_SETTINGS: AppSettings = {
     safetyMarginPercentage: 25.0,
     voltageDropEnabled: true,
-    maxVoltageDropPercentage: 7.0,
+    maxVoltageDropPercentage: 5.0,
+    maxLightingVoltageDropPercentage: 3.0,
+    maxPowerVoltageDropPercentage: 5.0,
+    costIndexFactor: 1.0,
+    contingencyPercentage: 3.0,
+    taxParityMode: 'CPWD_TaxInclusive',
+    estimateNameOfWork: 'Electrical Installation Works as per CPWD DSR (E&M) 2025 & IS 732:2019',
+    estimateReferenceMemo: 'Ref: CPWD DSR (E&M) 2025 & Departmental Supplementary SoR 2026',
     diversificationFactors: {
         "Bulb": 1.0,
         "Tube Light": 1.0,
+        "LED Panel": 1.0,
+        "LED Tube": 1.0,
+        "Street Light": 1.0,
         "Ceiling Fan": 1.0,
+        "BLDC Ceiling Fan": 1.0,
         "Exhaust Fan": 1.0,
         "Split AC": 1.0,
+        "Cassette AC": 1.0,
+        "Air Conditioning": 1.0,
         "Geyser": 1.0,
-        "Call Bell": 1.0
+        "Water Heater": 1.0,
+        "Pump": 1.0,
+        "Call Bell": 1.0,
+        "Fire Alarm System": 1.0
     },
     saveImageInColor: true,
     showCurrentValues: true,
     showCableSpecs: true,
+    showEarthing: true,
     connectorSpecTextFontSize: 10,
     sldDownstreamGapFactor: 1.8,
     aiSettings: {
@@ -115,6 +140,9 @@ const DEFAULT_SETTINGS: AppSettings = {
 export class ApplicationSettings {
     static load(): AppSettings {
         try {
+            if (typeof localStorage === 'undefined') {
+                return { ...DEFAULT_SETTINGS };
+            }
             const stored = localStorage.getItem(SETTINGS_KEY);
             if (stored) {
                 const parsed = JSON.parse(stored);
@@ -136,20 +164,24 @@ export class ApplicationSettings {
                     }
                 }
 
-                // Migration: Auto-update legacy max voltage drop
+                // Migration: Auto-update legacy max voltage drop to IS 732:2019 (3% lighting / 5% power)
                 let mv = parsed.maxVoltageDropPercentage;
-                // Handle possible string type from legacy storage
                 if (typeof mv === 'string') mv = parseFloat(mv);
 
-                // Check for 3.0 (allow small epsilon just in case, or exact 3)
-                if (typeof mv === 'number' && Math.abs(mv - 3.0) < 0.1) {
-                    parsed.maxVoltageDropPercentage = 7.0;
-                    // Force save the migrated value so we don't rely on this check forever
-                    // Merging with defaults here to be safe
+                if (
+                    typeof mv === 'number' &&
+                    (Math.abs(mv - 3.0) < 0.1 || Math.abs(mv - 7.0) < 0.1) &&
+                    parsed.maxLightingVoltageDropPercentage === undefined
+                ) {
+                    parsed.maxVoltageDropPercentage = 5.0;
+                    parsed.maxLightingVoltageDropPercentage = 3.0;
+                    parsed.maxPowerVoltageDropPercentage = 5.0;
                     const migrated = {
                         ...DEFAULT_SETTINGS,
                         ...parsed,
-                        maxVoltageDropPercentage: 7.0
+                        maxVoltageDropPercentage: 5.0,
+                        maxLightingVoltageDropPercentage: 3.0,
+                        maxPowerVoltageDropPercentage: 5.0
                     };
                     try {
                         localStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
@@ -180,10 +212,16 @@ export class ApplicationSettings {
 
     static save(settings: AppSettings): void {
         try {
+            if (typeof localStorage === 'undefined') return;
             localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
         } catch (e) {
             console.error("Failed to save settings", e);
         }
+    }
+
+    static update(partial: Partial<AppSettings>): void {
+        const current = this.load();
+        this.save({ ...current, ...partial });
     }
 
     static getSafetyMarginPercentage(): number {
@@ -213,6 +251,10 @@ export class ApplicationSettings {
 
     static getShowCableSpecs(): boolean {
         return this.load().showCableSpecs;
+    }
+
+    static getShowEarthing(): boolean {
+        return this.load().showEarthing !== false;
     }
 
     static getConnectorSpecTextFontSize(): number {

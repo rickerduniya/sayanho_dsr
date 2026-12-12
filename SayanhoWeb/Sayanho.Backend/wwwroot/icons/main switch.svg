@@ -10,5 +10,6 @@
 <text id="Rating" x="33" y="96" font-family="Arial" font-size="14" fill="black" transform="rotate(270, 33, 96)" font-weight="bold">
     A
   </text>
-
+  <line x1="0" y1="50" x2="4" y2="50" stroke="#16a34a" stroke-width="2.5"/>
+  <line x1="97" y1="50" x2="100" y2="50" stroke="#16a34a" stroke-width="2.5"/>
 </svg>

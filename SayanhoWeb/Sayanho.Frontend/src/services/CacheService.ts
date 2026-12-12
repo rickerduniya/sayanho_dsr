@@ -16,7 +16,7 @@ interface CacheEntry<T> {
 }
 
 // Current version of the cache structure - incrementing this invalidates all old cache
-const CACHE_VERSION = 'v2';
+const CACHE_VERSION = 'v6';
 
 export class CacheService {
 

@@ -33,4 +33,14 @@
   
   <circle cx="330" cy="145" r="4" fill="green"/>
   <text x="330" y="135" text-anchor="middle" font-size="10">O6</text>
+
+  <!-- Body Earthing Lugs (Left/Right Center, CPWD Green) -->
+  <g id="earth-lugs-group">
+    <line x1="0" y1="75" x2="12" y2="75" stroke="#16a34a" stroke-width="2.5"/>
+    <circle cx="5" cy="75" r="3.5" fill="#16a34a" stroke="#14532d" stroke-width="1"/>
+    <text x="15" y="79" font-family="Arial" font-size="9" font-weight="bold" fill="#16a34a">E</text>
+    <line x1="348" y1="75" x2="360" y2="75" stroke="#16a34a" stroke-width="2.5"/>
+    <circle cx="355" cy="75" r="3.5" fill="#16a34a" stroke="#14532d" stroke-width="1"/>
+    <text x="342" y="79" text-anchor="end" font-family="Arial" font-size="9" font-weight="bold" fill="#16a34a">E</text>
+  </g>
 </svg>

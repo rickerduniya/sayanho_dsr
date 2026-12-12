@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useTheme } from '../context/ThemeContext';
 
 interface SaveProjectDialogProps {
@@ -16,7 +17,7 @@ export const SaveProjectDialog: React.FC<SaveProjectDialogProps> = ({
     existingNames,
     currentName
 }) => {
-    const { colors } = useTheme();
+    const { colors, theme } = useTheme();
     const [projectName, setProjectName] = useState(currentName);
     const [error, setError] = useState<string | null>(null);
 
@@ -60,11 +61,11 @@ export const SaveProjectDialog: React.FC<SaveProjectDialogProps> = ({
 
     if (!isOpen) return null;
 
-    return (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center">
+    return createPortal(
+        <div data-modal-open="true" className="fixed inset-0 z-[9999] flex items-center justify-center">
             {/* Backdrop */}
             <div
-                className="absolute inset-0 bg-black bg-opacity-50"
+                className="absolute inset-0 bg-black/60 backdrop-blur-sm"
                 onClick={onClose}
             />
 
@@ -72,7 +73,7 @@ export const SaveProjectDialog: React.FC<SaveProjectDialogProps> = ({
             <div
                 className="relative rounded-lg shadow-2xl w-[400px] animate-fade-in"
                 style={{
-                    backgroundColor: colors.panelBackground,
+                    backgroundColor: theme === 'dark' ? '#0d131f' : '#ffffff',
                     color: colors.text,
                     border: `1px solid ${colors.border}`
                 }}
@@ -140,6 +141,7 @@ export const SaveProjectDialog: React.FC<SaveProjectDialogProps> = ({
                     </button>
                 </div>
             </div>
-        </div>
+        </div>,
+        document.body
     );
 };

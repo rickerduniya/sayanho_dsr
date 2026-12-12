@@ -26,7 +26,7 @@ const ZAI_CODING_BASE_URL = 'https://api.z.ai/api/coding/paas/v4';
 
 export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose, onSave }) => {
     const { colors } = useTheme();
-    const { settings: storeSettings, updateSettings } = useStore();
+    const { settings: storeSettings, updateSettings, setShowEarthing } = useStore();
     const [activeTab, setActiveTab] = useState<'calculation' | 'image' | 'ai'>('calculation');
     const [settings, setSettings] = useState<AppSettings | null>(null);
 
@@ -214,6 +214,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose,
                 safetyMarginPercentage: settings.safetyMarginPercentage,
                 voltageDropEnabled: settings.voltageDropEnabled
             });
+            setShowEarthing(settings.showEarthing !== false);
             onSave();
             onClose();
         }
@@ -228,19 +229,36 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose,
             const defaults: AppSettings = {
                 safetyMarginPercentage: 25.0,
                 voltageDropEnabled: true,
-                maxVoltageDropPercentage: 7.0,
+                maxVoltageDropPercentage: 5.0,
+                maxLightingVoltageDropPercentage: 3.0,
+                maxPowerVoltageDropPercentage: 5.0,
+                costIndexFactor: 1.0,
+                contingencyPercentage: 3.0,
+                taxParityMode: 'CPWD_TaxInclusive',
+                estimateNameOfWork: 'Electrical Installation Works as per CPWD DSR (E&M) 2025 & IS 732:2019',
+                estimateReferenceMemo: 'Ref: CPWD DSR (E&M) 2025 & Departmental Supplementary SoR 2026',
                 diversificationFactors: {
                     "Bulb": 1.0,
                     "Tube Light": 1.0,
+                    "LED Panel": 1.0,
+                    "LED Tube": 1.0,
+                    "Street Light": 1.0,
                     "Ceiling Fan": 1.0,
+                    "BLDC Ceiling Fan": 1.0,
                     "Exhaust Fan": 1.0,
                     "Split AC": 1.0,
+                    "Cassette AC": 1.0,
+                    "Air Conditioning": 1.0,
                     "Geyser": 1.0,
-                    "Call Bell": 1.0
+                    "Water Heater": 1.0,
+                    "Pump": 1.0,
+                    "Call Bell": 1.0,
+                    "Fire Alarm System": 1.0
                 },
                 saveImageInColor: true,
                 showCurrentValues: true,
                 showCableSpecs: true,
+                showEarthing: true,
                 connectorSpecTextFontSize: 10,
                 sldDownstreamGapFactor: 1.8,
                 aiSettings: {
@@ -297,7 +315,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose,
     };
 
     return (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+        <div data-modal-open="true" className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
             <div
                 className="w-[500px] rounded-lg shadow-xl overflow-hidden flex flex-col max-h-[90vh]"
                 style={{ backgroundColor: colors.panelBackground, color: colors.text }}
@@ -374,6 +392,71 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose,
                                         className="w-24 px-2 py-1 rounded border text-right"
                                         style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
                                     />
+                                </div>
+                            </div>
+
+                            {/* CPWD DSR 2025 Estimate Parameters */}
+                            <div className="space-y-3 border-t pt-3" style={{ borderColor: colors.border }}>
+                                <label className="font-bold text-sm block">CPWD DSR 2025 Estimate Parameters:</label>
+                                <div className="grid grid-cols-1 gap-2 pl-4">
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-sm">DSR Cost Index Factor (Delhi Base = 1.00):</span>
+                                        <input
+                                            type="number"
+                                            min="0.5"
+                                            max="3.0"
+                                            step="0.01"
+                                            value={settings.costIndexFactor ?? 1.0}
+                                            onChange={e => setSettings({ ...settings, costIndexFactor: parseFloat(e.target.value) || 1.0 })}
+                                            className="w-24 px-2 py-1 rounded border text-right"
+                                            style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
+                                        />
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-sm">Contingencies (%):</span>
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            max="15"
+                                            step="0.5"
+                                            value={settings.contingencyPercentage ?? 3.0}
+                                            onChange={e => setSettings({ ...settings, contingencyPercentage: parseFloat(e.target.value) || 0 })}
+                                            className="w-24 px-2 py-1 rounded border text-right"
+                                            style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
+                                        />
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="text-sm shrink-0">Tax Parity Mode:</span>
+                                        <select
+                                            value={settings.taxParityMode ?? 'CPWD_TaxInclusive'}
+                                            onChange={e => setSettings({ ...settings, taxParityMode: e.target.value as 'CPWD_TaxInclusive' | 'Dept_TaxExclusive' })}
+                                            className="min-w-0 max-w-[235px] px-2.5 py-1 rounded border text-xs truncate"
+                                            style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
+                                        >
+                                            <option value="CPWD_TaxInclusive">CPWD Tax-Inclusive (18% GST + 1% LWC)</option>
+                                            <option value="Dept_TaxExclusive">Dept. SoR Tax-Exclusive</option>
+                                        </select>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <span className="text-sm block">Name of Work:</span>
+                                        <input
+                                            type="text"
+                                            value={settings.estimateNameOfWork ?? ''}
+                                            onChange={e => setSettings({ ...settings, estimateNameOfWork: e.target.value })}
+                                            className="w-full px-2.5 py-1.5 rounded border text-xs"
+                                            style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
+                                        />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <span className="text-sm block">Reference / Memo:</span>
+                                        <input
+                                            type="text"
+                                            value={settings.estimateReferenceMemo ?? ''}
+                                            onChange={e => setSettings({ ...settings, estimateReferenceMemo: e.target.value })}
+                                            className="w-full px-2 py-1 rounded border text-xs"
+                                            style={{ backgroundColor: colors.canvasBackground, borderColor: colors.border, color: colors.text }}
+                                        />
+                                    </div>
                                 </div>
                             </div>
                             {/* Diversification Factors */}
@@ -1210,6 +1293,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({ isOpen, onClose,
                                             className="mr-2"
                                         />
                                         <span className="text-sm">Show cable specifications</span>
+                                    </div>
+                                    <div className="flex items-center">
+                                        <input
+                                            type="checkbox"
+                                            checked={settings.showEarthing !== false}
+                                            onChange={e => setSettings({ ...settings, showEarthing: e.target.checked })}
+                                            className="mr-2"
+                                        />
+                                        <span className="text-sm">Show earthing network (dashed green)</span>
                                     </div>
                                 </div>
                             </div>

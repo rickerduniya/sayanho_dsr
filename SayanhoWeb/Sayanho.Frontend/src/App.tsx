@@ -54,7 +54,7 @@ import { useAuth } from './auth/AuthContext';
 function DesignerApp() {
     const navigate = useNavigate();
     const { user, logout } = useAuth();
-    const { getCurrentSheet, setSheet, updateSheet, sheets, setSheets, applyAutoRatingResults, undo, redo, calculateNetwork, addItem, selectItem, showCurrentValues, toggleShowCurrentValues, isPropertiesPanelOpen, isChatOpen, toggleChat } = useStore();
+    const { getCurrentSheet, setSheet, updateSheet, sheets, setSheets, applyAutoRatingResults, undo, redo, calculateNetwork, addItem, selectItem, showCurrentValues, toggleShowCurrentValues, showEarthing, toggleShowEarthing, isPropertiesPanelOpen, isChatOpen, toggleChat } = useStore();
     const currentSheet = getCurrentSheet();
     const { colors, theme, toggleTheme } = useTheme();
 
@@ -66,7 +66,11 @@ function DesignerApp() {
         setWallThickness,
         setContinuousWallMode,
         visibility: { showWalls, showDoors, showWindows, showRooms },
-        setLayoutVisibility
+        setLayoutVisibility,
+        visibleLayers,
+        toggleLayerVisibility,
+        showFireAlarmCoverage,
+        setShowFireAlarmCoverage
     } = useLayoutStore();
     const activeTool = drawingState.activeTool;
 
@@ -84,6 +88,7 @@ function DesignerApp() {
     const [isSigningOut, setIsSigningOut] = useState(false);
 
     const layersButtonRef = useRef<HTMLButtonElement>(null);
+    const layersMenuRef = useRef<HTMLDivElement>(null);
     const [layersMenuPos, setLayersMenuPos] = useState({ top: 0, left: 0 });
 
     const handleToggleLayersMenu = () => {
@@ -96,6 +101,28 @@ function DesignerApp() {
         }
         setShowLayersMenu(prev => !prev);
     };
+
+    useEffect(() => {
+        if (!showLayersMenu && !showAccountMenu) return;
+        const onDocMouseDown = (e: MouseEvent) => {
+            const target = e.target as Node;
+            if (showLayersMenu && !layersMenuRef.current?.contains(target) && !layersButtonRef.current?.contains(target)) {
+                setShowLayersMenu(false);
+            }
+        };
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setShowLayersMenu(false);
+                setShowAccountMenu(false);
+            }
+        };
+        document.addEventListener('mousedown', onDocMouseDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onDocMouseDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [showLayersMenu, showAccountMenu]);
 
     const accountButtonRef = useRef<HTMLButtonElement>(null);
     const [accountMenuPos, setAccountMenuPos] = useState({ top: 0, right: 0 });
@@ -172,6 +199,8 @@ function DesignerApp() {
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.defaultPrevented) return;
+            const target = e.target as HTMLElement | null;
+            if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
             if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
                 e.preventDefault();
                 if (e.shiftKey) {
@@ -404,22 +433,63 @@ function DesignerApp() {
 
     const handleGenerateEstimate = async () => {
         try {
-            // Show loading state if needed
-            const blob = await api.generateEstimate(sheets);
+            const electricalCount = sheets.reduce(
+                (sum, s) => sum + s.canvasItems.filter(i => i.name !== 'Text').length,
+                0
+            );
+            if (electricalCount === 0) {
+                setToastMessage('Add at least one electrical component to the SLD before generating an estimate.');
+                setToastType('info');
+                setToastDuration(4000);
+                return;
+            }
+
+            const appSettings = ApplicationSettings.load();
+            const { floorPlans } = useLayoutStore.getState();
+            const [{ buildCpwdRoomsFromFloorPlans }, { LAYOUT_COMPONENT_DEFINITIONS }] = await Promise.all([
+                import('./utils/PlacementGeometry'),
+                import('./utils/LayoutComponentDefinitions')
+            ]);
+
+            const rooms = buildCpwdRoomsFromFloorPlans(floorPlans, LAYOUT_COMPONENT_DEFINITIONS);
+
+            const blob = await api.generateEstimate(sheets, {
+                options: {
+                    nameOfWork: appSettings.estimateNameOfWork,
+                    referenceMemo: appSettings.estimateReferenceMemo,
+                    costIndexFactor: appSettings.costIndexFactor ?? 1.0,
+                    contingencyPercentage: appSettings.contingencyPercentage ?? 3.0,
+                    taxParityMode: appSettings.taxParityMode ?? 'CPWD_TaxInclusive'
+                },
+                rooms
+            });
 
             // Create download link
             const url = window.URL.createObjectURL(new Blob([blob]));
             const link = document.createElement('a');
             link.href = url;
             const date = new Date().toISOString().split('T')[0];
-            link.setAttribute('download', `Estimate_${date}.xlsx`);
+            link.setAttribute('download', `Estimate_CPWD_DSR2025_${date}.xlsx`);
             document.body.appendChild(link);
             link.click();
             link.parentNode?.removeChild(link);
             window.URL.revokeObjectURL(url);
-        } catch (error) {
-            console.error('Error generating estimate:', error);
-            alert('Failed to generate estimate. Please try again.');
+        } catch (error: any) {
+            let errorDetail = 'Failed to generate estimate. Please try again.';
+            try {
+                const data = error?.response?.data;
+                if (data instanceof Blob) {
+                    const text = await data.text();
+                    const parsed = JSON.parse(text);
+                    if (parsed?.message) errorDetail = parsed.message;
+                } else if (data?.message) {
+                    errorDetail = data.message;
+                } else if (error?.message) {
+                    errorDetail = error.message;
+                }
+            } catch { /* fallback message */ }
+            console.error('Error generating estimate:', errorDetail);
+            alert(errorDetail);
         }
     };
 
@@ -827,6 +897,25 @@ function DesignerApp() {
                                 </button>
                                 <button
                                     type="button"
+                                    onClick={() => {
+                                        const nextVal = !showEarthing;
+                                        toggleShowEarthing();
+                                        ApplicationSettings.update({ showEarthing: nextVal });
+                                    }}
+                                    data-testid="toggle-earthing-btn"
+                                    title={showEarthing ? "Hide Earthing Network Overlay" : "Show Earthing Network Overlay"}
+                                    aria-label={showEarthing ? "Hide Earthing Network Overlay" : "Show Earthing Network Overlay"}
+                                    className={`p-1 rounded-lg border transition-all ${showEarthing ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'border-border/50 hover:bg-black/5 dark:hover:bg-white/10'}`}
+                                >
+                                    <svg width={13} height={13} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                                        <line x1="8" y1="2" x2="8" y2="8" />
+                                        <line x1="3" y1="8" x2="13" y2="8" />
+                                        <line x1="5" y1="11" x2="11" y2="11" />
+                                        <line x1="6.8" y1="14" x2="9.2" y2="14" />
+                                    </svg>
+                                </button>
+                                <button
+                                    type="button"
                                     onClick={() => setIsAddTextMode(!isAddTextMode)}
                                     title="Add Text Label"
                                     className={`p-1 rounded-lg border transition-all ${isAddTextMode ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'border-border/50 hover:bg-black/5 dark:hover:bg-white/10'}`}
@@ -1125,14 +1214,14 @@ function DesignerApp() {
 
             {/* Left Sidebar (SLD mode only - floating right below docked top bar, pushed outwards, Desktop only) */}
             {activeView === 'sld' && showLeftPanel && !isMobile && (
-                <div className="absolute left-1.5 top-11 bottom-2 w-44 z-40 premium-glass rounded-xl overflow-hidden flex flex-col transition-all duration-300 animate-slide-in-left shadow-xl">
+                <div className="absolute left-1.5 top-11 bottom-2 w-52 z-40 premium-glass rounded-xl overflow-hidden flex flex-col transition-all duration-300 animate-slide-in-left shadow-xl">
                     <Sidebar />
                 </div>
             )}
 
             {/* Right Properties Panel (SLD mode only - floating right below docked top bar, pushed outwards, Desktop only) */}
             {activeView === 'sld' && !isMobile && (
-                <div className={`absolute right-1.5 top-11 bottom-2 w-48 z-40 pointer-events-none transition-opacity duration-300 ${isPropertiesPanelOpen ? 'opacity-100' : 'opacity-0'}`}>
+                <div className={`absolute right-1.5 top-11 bottom-2 w-52 z-40 pointer-events-none transition-opacity duration-300 ${isPropertiesPanelOpen ? 'opacity-100' : 'opacity-0'}`}>
                     {isPropertiesPanelOpen && (
                         <div className="pointer-events-auto h-full premium-glass rounded-xl overflow-hidden flex flex-col animate-slide-in-right shadow-xl">
                             <PropertiesPanel />
@@ -1143,7 +1232,7 @@ function DesignerApp() {
 
             {/* Bottom Tabs (SLD mode only - hugging bottom edge, moving outwards, Desktop only) */}
             {activeView === 'sld' && !isMobile && (
-                <div className={`absolute bottom-1 z-30 premium-glass rounded-full px-2 py-0.5 animate-slide-in-bottom transition-all duration-300 ${showLeftPanel ? 'left-48' : 'left-2'} ${isPropertiesPanelOpen ? 'right-52' : 'right-2'}`}>
+                <div className={`absolute bottom-1 z-30 premium-glass rounded-full px-2 py-0.5 animate-slide-in-bottom transition-all duration-300 ${showLeftPanel ? 'left-56' : 'left-2'} ${isPropertiesPanelOpen ? 'right-56' : 'right-2'}`}>
                     <CanvasTabs />
                 </div>
             )}
@@ -1429,25 +1518,21 @@ function DesignerApp() {
                 </div>
             )}
 
-            {/* Layers Visibility Dropdown via Portal (immune to overflow clipping) */}
+            {/* Layers Visibility Dropdown via Portal (immune to overflow clipping, non-blocking outside clicks) */}
             {showLayersMenu && createPortal(
-                <>
-                    <div
-                        className="fixed inset-0 z-[9998]"
-                        onClick={() => setShowLayersMenu(false)}
-                    />
-                    <div
-                        className="fixed z-[9999] w-52 rounded-xl shadow-2xl p-2.5 border backdrop-blur-2xl animate-slide-in-top flex flex-col gap-1"
-                        style={{
-                            top: `${layersMenuPos.top}px`,
-                            left: `${layersMenuPos.left}px`,
-                            backgroundColor: colors.panelBackground,
-                            borderColor: colors.border,
-                            color: colors.text
-                        }}
-                    >
+                <div
+                    ref={layersMenuRef}
+                    className="fixed z-[9999] w-60 rounded-xl shadow-2xl p-2.5 border backdrop-blur-2xl animate-slide-in-top flex flex-col gap-1"
+                    style={{
+                        top: `${layersMenuPos.top}px`,
+                        left: `${layersMenuPos.left}px`,
+                        backgroundColor: colors.panelBackground,
+                        borderColor: colors.border,
+                        color: colors.text
+                    }}
+                >
                         <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 pb-1.5 border-b mb-1" style={{ borderColor: colors.border }}>
-                            Layer Visibility
+                            Architecture Layers
                         </div>
                         {[
                             { label: 'Walls', icon: <Pencil size={13} className="text-blue-500" />, visible: showWalls, toggle: () => setLayoutVisibility('showWalls', !showWalls) },
@@ -1471,8 +1556,47 @@ function DesignerApp() {
                                 </div>
                             </button>
                         ))}
-                    </div>
-                </>,
+                        <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 pt-2 pb-1.5 border-b mt-1 mb-0.5" style={{ borderColor: colors.border }}>
+                            CPWD Electrical Layers
+                        </div>
+                        {([
+                            { id: 'distribution', label: 'Power & Distribution', dot: '#ef4444' },
+                            { id: 'lighting_fans', label: 'Lighting & Fans', dot: '#eab308' },
+                            { id: 'power_hvac', label: 'HVAC & Power Outlets', dot: '#3b82f6' },
+                            { id: 'ht_earthing', label: 'HT & Earthing', dot: '#10b981' },
+                            { id: 'fire_alarm', label: 'Fire Alarm & ELV', dot: '#f97316' }
+                        ] as const).map(layer => {
+                            const visible = visibleLayers[layer.id];
+                            return (
+                                <button
+                                    key={layer.id}
+                                    type="button"
+                                    onClick={() => toggleLayerVisibility(layer.id)}
+                                    className="flex items-center justify-between px-2.5 py-1 rounded-lg text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                                    style={{ color: colors.text }}
+                                >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                        <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: layer.dot }} />
+                                        <span className="truncate">{layer.label}</span>
+                                    </div>
+                                    <div className={`grid h-3.5 w-3.5 place-items-center rounded border transition-colors shrink-0 ${visible ? 'border-blue-500 bg-blue-500 text-white' : 'border-current opacity-40'}`}>
+                                        {visible && <Check size={10} />}
+                                    </div>
+                                </button>
+                            );
+                        })}
+                        <button
+                            type="button"
+                            onClick={() => setShowFireAlarmCoverage(!showFireAlarmCoverage)}
+                            className="flex items-center justify-between px-2.5 py-1.5 mt-1 border-t rounded-lg text-xs font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/10"
+                            style={{ color: colors.text, borderColor: colors.border }}
+                        >
+                            <span className="truncate">FA Coverage (7.5m / 5.3m)</span>
+                            <div className={`grid h-3.5 w-3.5 place-items-center rounded border transition-colors shrink-0 ${showFireAlarmCoverage ? 'border-orange-500 bg-orange-500 text-white' : 'border-current opacity-40'}`}>
+                                {showFireAlarmCoverage && <Check size={10} />}
+                            </div>
+                        </button>
+                    </div>,
                 document.body
             )}
 

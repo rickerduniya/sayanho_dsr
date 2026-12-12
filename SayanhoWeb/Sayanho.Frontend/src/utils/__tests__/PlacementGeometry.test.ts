@@ -29,7 +29,11 @@ import {
     planOpenings,
     checkOpeningClearance,
     slideClearOfOpenings,
-    needsOpeningClearance
+    needsOpeningClearance,
+    calculateLedFixtureGrid,
+    calculateAcTonnageForRoom,
+    computeConnectionLengthMeters,
+    validateFireAlarmCoverage
 } from '../PlacementGeometry';
 import { FloorPlan, Room, Wall } from '../../types/layout';
 
@@ -339,5 +343,48 @@ describe('switch-board opening clearance', () => {
         const check = checkOpeningClearance({ x: 186, y: 100 }, partition, planOpenings(planNoDoor), 7);
 
         expect(check.clear).toBe(true);
+    });
+});
+
+describe('CPWD / IS 3646 / IS 2189 layout engineering helpers (Sprint 3)', () => {
+    it('calculates LED fixture grid from CPWD room target lux and bounds', () => {
+        const office = room('r_office', 'Office', [[0, 0], [300, 0], [300, 200], [0, 200]]);
+        office.type = 'office'; // 6m x 4m = 24 sqm @ 50ppm; 300 lux target
+        const grid = calculateLedFixtureGrid(office, 50, 'led_panel_2x2');
+        expect(grid.targetLux).toBe(300);
+        // 24 * 300 / (3600 * 0.65 * 0.80) = 3.84 -> 4 panels
+        expect(grid.recommendedCount).toBe(4);
+        expect(grid.points.length).toBe(4);
+    });
+
+    it('estimates AC tonnage and suggests cassette unit for conference halls', () => {
+        const conf = room('r_conf', 'Conference Hall', [[0, 0], [350, 0], [350, 250], [0, 250]]);
+        conf.type = 'conference_hall'; // 7m x 5m = 35 sqm -> ~2.6 TR -> 3.0 TR cassette
+        const ac = calculateAcTonnageForRoom(conf, 50);
+        expect(ac.recommendedTR).toBe(3.0);
+        expect(ac.suggestedType).toBe('cassette_ac');
+    });
+
+    it('converts layout polyline length in pixels to calibrated meters + vertical drop', () => {
+        const meters = computeConnectionLengthMeters([{ x: 0, y: 0 }, { x: 250, y: 0 }], 50, 1.5);
+        expect(meters).toBe(6.5);
+    });
+
+    it('checks IS 2189 smoke/heat coverage against room corners', () => {
+        const plan = makePlan();
+        // LEFT room is 4m x 4m (200x200 at 50ppm); single central smoke detector covers 7.5m radius
+        plan.components.push({
+            id: 'sd_1',
+            type: 'smoke_detector',
+            position: { x: 100, y: 100 },
+            rotation: 0,
+            properties: {},
+            roomId: 'room_left'
+        });
+        const audit = validateFireAlarmCoverage(plan);
+        expect(audit.totalRoomsNeedingDetection).toBe(2);
+        expect(audit.coveredRooms).toBe(1);
+        expect(audit.gaps.length).toBe(1);
+        expect(audit.gaps[0].roomId).toBe('room_right');
     });
 });

@@ -6,7 +6,18 @@ namespace Sayanho.Core.Logic
     {
         public double SafetyMarginPercentage { get; set; } = 25.0;
         public bool VoltageDropEnabled { get; set; } = true;
-        public double MaxVoltageDropPercentage { get; set; } = 7.0;
+        public double MaxLightingVoltageDropPercentage { get; set; } = 3.0; // IS 732:2019
+        public double MaxPowerVoltageDropPercentage { get; set; } = 5.0; // IS 732:2019
+        public double MaxVoltageDropPercentage { get; set; } = 5.0; // Backward-compatible alias
+        public double LightingSubCircuitMaxWatts { get; set; } = 800.0; // CPWD Gen Specs Part-I 2023
+        public int LightingSubCircuitMaxPoints { get; set; } = 10;
+        public double PowerSubCircuitMaxWatts { get; set; } = 3000.0;
+        public int PowerSubCircuitMaxOutlets { get; set; } = 2;
+        public bool Require30mARccbOnSocketCircuits { get; set; } = true; // IS 732:2019 / CEA Regs 2023
+        public string TaxParityMode { get; set; } = "CPWD_TaxInclusive"; // "CPWD_TaxInclusive" or "Dept_TaxExclusive"
+        public bool IncludeEquipmentSITC { get; set; } = true;
+        public double ContingencyPercentage { get; set; } = 3.0; // CPWD Works Manual
+        public double CostIndexFactor { get; set; } = 1.0; // 1.0 = Delhi base; e.g. 1.23 for regional cost index
         public Dictionary<string, double> DiversificationFactors { get; set; } = new Dictionary<string, double>();
         
         // Save Image settings
@@ -21,8 +32,11 @@ namespace Sayanho.Core.Logic
         public ApplicationSettings()
         {
             var defaultLoadTypes = new[] {
-                "Bulb", "Tube Light", "Ceiling Fan", "Exhaust Fan", 
-                "Split AC", "Geyser", "Call Bell"
+                "LED Light", "BLDC Fan", "Ceiling Fan", "Exhaust Fan", "Wall Fan", "Pedestal Fan",
+                "Fans (AC, Exhaust, Circulator)", "AC Ceiling Fan", "Air Circulator",
+                "Window AC", "Split AC", "Cassette AC", "Air Conditioning",
+                "Lifts", "Lighting Controls", "Power & Industrial Socket", "Fire Alarm System",
+                "Bulb", "Tube Light", "Geyser", "Call Bell"
             };
 
             foreach (string loadType in defaultLoadTypes)

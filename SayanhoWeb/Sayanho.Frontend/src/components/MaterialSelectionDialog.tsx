@@ -2,12 +2,12 @@ import React, { useState } from 'react';
 import { useTheme } from '../context/ThemeContext';
 
 interface MaterialSelectionDialogProps {
-    onSelect: (material: 'Cable' | 'Wiring') => void;
+    onSelect: (material: 'Cable' | 'Wiring' | 'Earthing') => void;
     onCancel: () => void;
 }
 
 export const MaterialSelectionDialog: React.FC<MaterialSelectionDialogProps> = ({ onSelect, onCancel }) => {
-    const [selectedMaterial, setSelectedMaterial] = useState<'Cable' | 'Wiring'>('Cable');
+    const [selectedMaterial, setSelectedMaterial] = useState<'Cable' | 'Wiring' | 'Earthing'>('Cable');
     const { colors } = useTheme();
 
     const handleOk = () => {

@@ -1,0 +1,23 @@
+<svg width="240" height="60" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 60">
+  <rect id="border" x="4" y="6" width="232" height="50" rx="3" fill="none" stroke="#16a34a" stroke-width="1.8"/>
+  <!-- Top tap stubs (ending at copper busbar y=20) -->
+  <line x1="30" y1="0" x2="30" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <line x1="66" y1="0" x2="66" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <line x1="102" y1="0" x2="102" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <line x1="138" y1="0" x2="138" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <line x1="174" y1="0" x2="174" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <line x1="210" y1="0" x2="210" y2="20" stroke="#16a34a" stroke-width="2.2"/>
+  <!-- Left & Right ring earthing lugs -->
+  <line x1="0" y1="30" x2="18" y2="30" stroke="#16a34a" stroke-width="2.5"/>
+  <line x1="222" y1="30" x2="240" y2="30" stroke="#16a34a" stroke-width="2.5"/>
+  <!-- Main Copper Earth Busbar Strip -->
+  <rect x="18" y="20" width="204" height="10" rx="1.5" fill="#d97706" stroke="#b45309" stroke-width="1"/>
+  <rect x="26" y="18" width="6" height="14" rx="1" fill="#16a34a"/>
+  <rect x="208" y="18" width="6" height="14" rx="1" fill="#16a34a"/>
+  <!-- Bottom main pit leads -->
+  <line x1="60" y1="30" x2="60" y2="60" stroke="#16a34a" stroke-width="2.5"/>
+  <line x1="180" y1="30" x2="180" y2="60" stroke="#16a34a" stroke-width="2.5"/>
+  <!-- Centered labels inside stem-free bottom bay (between x=60 and x=180) -->
+  <text x="120" y="42" text-anchor="middle" font-family="Arial" font-size="9" font-weight="bold" fill="#16a34a">EARTH BUSBAR</text>
+  <text id="Rating" x="120" y="52" text-anchor="middle" font-family="Arial" font-size="8.5" font-weight="bold" fill="black">50x5mm Cu</text>
+</svg>

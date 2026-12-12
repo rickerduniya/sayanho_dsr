@@ -38,8 +38,19 @@ interface ToolbarProps {
     onCopyTrace: () => void;
     showCurrentValues: boolean;
     onToggleShowCurrentValues: () => void;
+    showEarthing?: boolean;
+    onToggleShowEarthing?: () => void;
     isAddTextMode: boolean;
 }
+
+const EarthGroundIcon: React.FC<{ size?: number }> = ({ size = 15 }) => (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+        <line x1="8" y1="2" x2="8" y2="8" />
+        <line x1="3" y1="8" x2="13" y2="8" />
+        <line x1="5" y1="11" x2="11" y2="11" />
+        <line x1="6.8" y1="14" x2="9.2" y2="14" />
+    </svg>
+);
 
 export const Toolbar: React.FC<ToolbarProps> = ({
     onLoad, onZoomIn, onZoomOut, onSetZoom, onResetZoom, onFitContent, scale,
@@ -55,6 +66,8 @@ export const Toolbar: React.FC<ToolbarProps> = ({
     onCopyTrace,
     showCurrentValues,
     onToggleShowCurrentValues,
+    showEarthing = true,
+    onToggleShowEarthing,
     isAddTextMode
 }) => {
     const { theme, toggleTheme, colors } = useTheme();
@@ -172,6 +185,14 @@ export const Toolbar: React.FC<ToolbarProps> = ({
                 tooltip="Toggle Current Values"
                 active={showCurrentValues}
             />
+            {onToggleShowEarthing && (
+                <ToolbarButton
+                    icon={<EarthGroundIcon size={16} />}
+                    onClick={onToggleShowEarthing}
+                    tooltip={showEarthing ? "Hide Earthing Network" : "Show Earthing Network"}
+                    active={showEarthing}
+                />
+            )}
             <ToolbarButton icon={<Type size={16} />} onClick={onAddText} tooltip="Add Text Box" active={isAddTextMode} />
 
 

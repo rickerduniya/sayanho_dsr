@@ -15,6 +15,7 @@ import {
     DrawingState,
     ViewMode,
     LayoutComponentType,
+    LayoutLayerId,
     Point
 } from '../types/layout';
 import { generateLayoutId } from '../utils/LayoutDrawingTools';
@@ -164,6 +165,16 @@ interface LayoutStoreState {
     };
     setLayoutVisibility: (key: 'showWalls' | 'showDoors' | 'showWindows' | 'showRooms', value: boolean) => void;
 
+    // CPWD Electrical Layer Visibility
+    visibleLayers: Record<LayoutLayerId, boolean>;
+    activeLayer: LayoutLayerId;
+    showFireAlarmCoverage: boolean;
+    toggleLayerVisibility: (layer: LayoutLayerId) => void;
+    setLayerVisibility: (layer: LayoutLayerId, visible: boolean) => void;
+    setAllLayersVisible: (visible: boolean) => void;
+    setActiveLayer: (layer: LayoutLayerId) => void;
+    setShowFireAlarmCoverage: (show: boolean) => void;
+
     // OCR Settings
     ocrSettings: {
         showOcr: boolean;
@@ -242,6 +253,34 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
     setLayoutVisibility: (key, value) => set((state) => ({
         visibility: { ...state.visibility, [key]: value }
     })),
+
+    // CPWD Electrical Layer Visibility
+    visibleLayers: {
+        distribution: true,
+        lighting_fans: true,
+        power_hvac: true,
+        ht_earthing: true,
+        fire_alarm: true
+    },
+    activeLayer: 'lighting_fans',
+    showFireAlarmCoverage: false,
+    toggleLayerVisibility: (layer) => set((state) => ({
+        visibleLayers: { ...state.visibleLayers, [layer]: !state.visibleLayers[layer] }
+    })),
+    setLayerVisibility: (layer, visible) => set((state) => ({
+        visibleLayers: { ...state.visibleLayers, [layer]: visible }
+    })),
+    setAllLayersVisible: (visible) => set({
+        visibleLayers: {
+            distribution: visible,
+            lighting_fans: visible,
+            power_hvac: visible,
+            ht_earthing: visible,
+            fire_alarm: visible
+        }
+    }),
+    setActiveLayer: (layer) => set({ activeLayer: layer }),
+    setShowFireAlarmCoverage: (show) => set({ showFireAlarmCoverage: show }),
 
     // OCR Settings
     ocrSettings: {

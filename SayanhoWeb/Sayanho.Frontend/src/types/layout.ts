@@ -54,6 +54,13 @@ export type RoomType =
     | 'terrace' // open terrace / courtyard (weatherproof bulkheads only)
     // --- Vehicle ---
     | 'parking' // covered parking / garage (tube per bay + EV/16A provision)
+    // --- CPWD Institutional / Commercial / Substation ---
+    | 'substation_room'
+    | 'electrical_shaft'
+    | 'conference_hall'
+    | 'classroom_lab'
+    | 'server_it_room'
+    | 'outdoor_campus'
     | 'other';
 
 /**
@@ -65,7 +72,10 @@ export const ROOM_TYPES: RoomType[] = [
     'bedroom', 'living_room', 'kitchen', 'bathroom', 'toilet', 'balcony',
     'corridor', 'staircase', 'utility', 'office', 'dining', 'storage',
     'pooja', 'foyer', 'veranda', 'terrace', 'pantry', 'laundry',
-    'dressing', 'parking', 'other'
+    'dressing', 'parking',
+    'substation_room', 'electrical_shaft', 'conference_hall',
+    'classroom_lab', 'server_it_room', 'outdoor_campus',
+    'other'
 ];
 
 export type MeasurementUnit = 'm' | 'ft';
@@ -132,30 +142,81 @@ export interface OcrResult {
 // Electrical Components (Architectural Symbols)
 // ============================================================================
 
+export type LayoutLayerId =
+    | 'lighting_fans'
+    | 'power_hvac'
+    | 'distribution'
+    | 'ht_earthing'
+    | 'fire_alarm';
+
 export type LayoutComponentType =
+    // HT & Substation
+    | 'vcb_panel'
+    | 'transformer'
+    | 'dg_set'
     // Distribution Boards
     | 'spn_db'
     | 'vtpn_db'
     | 'htpn_db'
     | 'lt_cubical_panel'
+    | 'apfc_panel'
+    | 'ups'
+    | 'rising_mains'
     | 'busbar_chamber'
-    // Switchgear
+    // Switchgear & Protection
     | 'main_switch'
     | 'changeover_switch'
-    // Appliances
+    | 'mccb_enclosure'
+    | 'rccb'
+    // Appliances & HVAC
     | 'ac_point'
+    | 'window_ac'
+    | 'split_ac'
+    | 'cassette_ac'
     | 'geyser_point'
-    // Lighting
+    | 'passenger_lift'
+    // Lighting & Controls
     | 'bulb'
     | 'tube_light'
+    | 'led_downlight'
+    | 'led_panel_2x2'
+    | 'led_batten'
+    | 'led_bulkhead'
+    | 'led_street_light'
+    | 'led_flood_light'
+    | 'pole_erection'
+    | 'occupancy_sensor'
+    | 'daylight_sensor'
+    | 'lighting_timer'
     // Fans
     | 'ceiling_fan_point'
+    | 'bldc_ceiling_fan'
+    | 'ac_ceiling_fan'
     | 'exhaust_fan'
-    // Switch Boards
+    | 'air_circulator'
+    | 'pedestal_fan'
+    // Switch Boards & Sockets
     | 'point_switch_board'
     | 'avg_5a_switch_board'
+    | 'power_socket_16a'
+    | 'industrial_socket_32a'
+    // Earthing & Fire Alarm
+    | 'earthing_station'
+    | 'earth_busbar'
+    | 'lightning_conductor'
+    | 'facp'
+    | 'repeater_panel'
+    | 'smoke_detector'
+    | 'heat_detector'
+    | 'beam_detector'
+    | 'duct_detector'
+    | 'mcp'
+    | 'hooter_strobe'
+    | 'response_indicator'
+    | 'fa_module'
     // Infrastructure
     | 'source'
+    | 'cable_tray'
     // Others
     | 'call_bell';
 
@@ -280,14 +341,17 @@ export interface LayoutComponentDef {
     type: LayoutComponentType;
     name: string;
     category:
+        | 'ht_substation'
         | 'distribution'
         | 'switchgear'
-        | 'appliances'
+        | 'switchboards'
         | 'lighting'
         | 'fans'
-        | 'switchboards'
+        | 'appliances'
+        | 'fire_alarm'
         | 'infrastructure'
         | 'others';
+    layer: LayoutLayerId;
     symbol: string;                    // Unicode symbol for quick display
     svgIcon: string;                   // SVG filename (relative to /public/)
     size: Size;                        // Fallback pixel size (used without calibration)
@@ -295,7 +359,8 @@ export interface LayoutComponentDef {
     minDisplayPx?: number;             // Min rendered size in px (default 14)
     maxDisplayPx?: number;             // Max rendered size in px (default 180)
     sldEquivalent?: string;            // Corresponding SLD item name (for sync)
-    placementType?: 'wall' | 'ceiling' | 'floor' | 'any';
+    dbSubFilter?: Record<string, string>; // Optional DB property filter when selecting from schedule
+    placementType?: 'wall' | 'ceiling' | 'floor' | 'exterior' | 'shaft' | 'any';
     defaultWattage?: number;           // For load calculation
     description?: string;              // Tooltip description
 }

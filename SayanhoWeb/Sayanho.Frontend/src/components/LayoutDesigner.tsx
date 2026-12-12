@@ -124,9 +124,9 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
             // Ignore if input/textarea/select is focused or content is editable.
             // `select` was missing before, so pressing D over the room-type
             // dropdown switched tools instead of picking an option.
-            const target = e.target as HTMLElement;
-            const tagName = target.tagName?.toLowerCase();
-            if (tagName === 'input' || tagName === 'textarea' || tagName === 'select' || target.isContentEditable) return;
+            const target = e.target as HTMLElement | null;
+            if (!target || target.closest('input, textarea, select, [contenteditable="true"]')) return;
+            if (document.querySelector('[data-modal-open="true"], .fixed.inset-0.bg-black\\/50, .fixed.inset-0.z-\\[100\\], .fixed.inset-0.z-\\[1100\\]')) return;
 
             const ctrl = e.ctrlKey || e.metaKey;
 

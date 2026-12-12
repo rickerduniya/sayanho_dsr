@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using ClosedXML.Excel;
@@ -25,74 +26,166 @@ namespace Sayanho.Core.Logic
             using var wb = new XLWorkbook(excelPath);
             using var tx = conn.BeginTransaction();
 
-            // Build Index table from "index" sheet (Item -> Sheet)
+            // Build Index table from "index" sheet (Item -> Sheet + Chapter + PriorityTaxBasis + Source)
             var indexSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "index", StringComparison.OrdinalIgnoreCase));
             if (indexSheet == null) throw new InvalidOperationException("index sheet not found in Excel.");
 
-            ExecNonQuery(conn, "CREATE TABLE IF NOT EXISTS \"Index\"(\"Item\" TEXT PRIMARY KEY, \"Sheet\" TEXT)");
-            // Clear
-            ExecNonQuery(conn, "DELETE FROM \"Index\"");
-            foreach (var row in indexSheet.RangeUsed().RowsUsed().Skip(1)) // skip header
+            ExecNonQuery(conn, "DROP TABLE IF EXISTS \"Index\"");
+            ExecNonQuery(conn,
+                "CREATE TABLE \"Index\"(" +
+                "\"Item\" TEXT PRIMARY KEY, " +
+                "\"Sheet\" TEXT, " +
+                "\"Chapter\" TEXT, " +
+                "\"PriorityTaxBasis\" TEXT, " +
+                "\"Source\" TEXT)");
+
+            var indexUsed = indexSheet.RangeUsed();
+            if (indexUsed != null)
             {
-                string item = row.Cell(1).GetString();
-                string sheet = row.Cell(2).GetString();
-                if (string.IsNullOrWhiteSpace(item) || string.IsNullOrWhiteSpace(sheet)) continue;
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "INSERT INTO \"Index\"(\"Item\", \"Sheet\") VALUES($i,$s)";
-                cmd.Parameters.AddWithValue("$i", item);
-                cmd.Parameters.AddWithValue("$s", sheet);
-                cmd.ExecuteNonQuery();
+                foreach (var row in indexUsed.RowsUsed().Skip(1)) // skip header
+                {
+                    string item = ReadCellString(row.Cell(1));
+                    string sheet = ReadCellString(row.Cell(2));
+                    if (string.IsNullOrWhiteSpace(item) || string.IsNullOrWhiteSpace(sheet)) continue;
+
+                    string chapter = ReadCellString(row.Cell(3));
+                    string priorityTaxBasis = ReadCellString(row.Cell(4));
+                    string source = ReadCellString(row.Cell(5));
+
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "INSERT INTO \"Index\"(\"Item\", \"Sheet\", \"Chapter\", \"PriorityTaxBasis\", \"Source\") VALUES($i,$s,$c,$p,$src)";
+                    cmd.Parameters.AddWithValue("$i", item);
+                    cmd.Parameters.AddWithValue("$s", sheet);
+                    cmd.Parameters.AddWithValue("$c", chapter);
+                    cmd.Parameters.AddWithValue("$p", priorityTaxBasis);
+                    cmd.Parameters.AddWithValue("$src", source);
+                    cmd.ExecuteNonQuery();
+                }
             }
 
-            // Create per-sheet tables and insert data
-            var sheetNames = indexSheet.RangeUsed().RowsUsed().Skip(1)
-                .Select(r => r.Cell(2).GetString())
+            // Create per-sheet tables from Index and insert data
+            var sheetNames = (indexUsed?.RowsUsed().Skip(1) ?? Enumerable.Empty<IXLRangeRow>())
+                .Select(r => ReadCellString(r.Cell(2)))
                 .Where(n => !string.IsNullOrWhiteSpace(n))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             foreach (var name in sheetNames)
             {
-                var sheet = wb.Worksheet(name);
+                var sheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, name, StringComparison.OrdinalIgnoreCase));
                 if (sheet == null) continue;
-                var used = sheet.RangeUsed();
-                if (used == null) continue;
-                var headerRow = used.FirstRowUsed();
-                var headers = headerRow.CellsUsed().Select(c => c.GetString()).ToList();
-                if (!headers.Any()) continue;
+                MigrateWorksheetToTable(conn, sheet, name);
+            }
 
-                // Create table with quoted headers as TEXT
-                var colDefs = headers.Select(h => $"\"{h}\" TEXT");
-                ExecNonQuery(conn, $"DROP TABLE IF EXISTS \"{name}\"");
-                ExecNonQuery(conn, $"CREATE TABLE \"{name}\"({string.Join(",", colDefs)})");
-
-                // Prepare insert
-                var columns = string.Join(",", headers.Select(h => $"\"{h}\""));
-                var values = string.Join(",", headers.Select((h, i) => $"$p{i}"));
-                using var ins = conn.CreateCommand();
-                ins.CommandText = $"INSERT INTO \"{name}\"({columns}) VALUES({values})";
-                for (int i = 0; i < headers.Count; i++) ins.Parameters.Add(new SqliteParameter($"$p{i}", null));
-
-                foreach (var row in used.RowsUsed().Skip(1))
-                {
-                    for (int i = 0; i < headers.Count; i++)
-                    {
-                        var cell = row.Cell(i + 1);
-                        string val = cell.IsMerged() ? cell.MergedRange().FirstCell().GetString() : cell.GetString();
-                        ins.Parameters[$"$p{i}"].Value = val ?? string.Empty;
-                    }
-                    ins.ExecuteNonQuery();
-                }
-
-                // Add index on Item if present to accelerate lookups
-                if (headers.Contains("Item"))
-                {
-                    ExecNonQuery(conn, $"CREATE INDEX IF NOT EXISTS \"{name}_Item_idx\" ON \"{name}\"(\"Item\")");
-                }
+            // Explicitly migrate CPWD_Settings_DAR worksheet if present
+            var settingsSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "CPWD_Settings_DAR", StringComparison.OrdinalIgnoreCase));
+            if (settingsSheet != null)
+            {
+                MigrateWorksheetToTable(conn, settingsSheet, "CPWD_Settings_DAR");
             }
 
             tx.Commit();
             using (var cmd = conn.CreateCommand()) { cmd.CommandText = "VACUUM"; cmd.ExecuteNonQuery(); }
+        }
+
+        private static void MigrateWorksheetToTable(SqliteConnection conn, IXLWorksheet sheet, string tableName)
+        {
+            var used = sheet.RangeUsed();
+            if (used == null) return;
+
+            var headerRow = used.FirstRowUsed();
+            var headerCols = headerRow.CellsUsed()
+                .Select(c => (Name: ReadCellString(c), ColNum: c.Address.ColumnNumber))
+                .Where(h => !string.IsNullOrWhiteSpace(h.Name))
+                .ToList();
+            if (!headerCols.Any()) return;
+
+            var colDefs = headerCols.Select(h => $"\"{h.Name}\" TEXT");
+            ExecNonQuery(conn, $"DROP TABLE IF EXISTS \"{tableName}\"");
+            ExecNonQuery(conn, $"CREATE TABLE \"{tableName}\"({string.Join(",", colDefs)})");
+
+            var columns = string.Join(",", headerCols.Select(h => $"\"{h.Name}\""));
+            var values = string.Join(",", headerCols.Select((h, i) => $"$p{i}"));
+            using var ins = conn.CreateCommand();
+            ins.CommandText = $"INSERT INTO \"{tableName}\"({columns}) VALUES({values})";
+            for (int i = 0; i < headerCols.Count; i++) ins.Parameters.Add(new SqliteParameter($"$p{i}", null));
+
+            foreach (var row in used.RowsUsed().Skip(1))
+            {
+                // Skip completely empty rows
+                bool anyValue = false;
+                for (int i = 0; i < headerCols.Count; i++)
+                {
+                    var cell = row.WorksheetRow().Cell(headerCols[i].ColNum);
+                    string val = ReadCellString(cell);
+                    if (!string.IsNullOrEmpty(val)) anyValue = true;
+                    ins.Parameters[$"$p{i}"].Value = val ?? string.Empty;
+                }
+                if (anyValue)
+                {
+                    ins.ExecuteNonQuery();
+                }
+            }
+
+            if (headerCols.Any(h => string.Equals(h.Name, "Item", StringComparison.OrdinalIgnoreCase)))
+            {
+                ExecNonQuery(conn, $"CREATE INDEX IF NOT EXISTS \"{tableName}_Item_idx\" ON \"{tableName}\"(\"Item\")");
+            }
+        }
+
+        private static string ReadCellString(IXLCell cell)
+        {
+            if (cell == null) return string.Empty;
+            if (cell.IsMerged())
+            {
+                cell = cell.MergedRange().FirstCell();
+            }
+
+            if (cell.HasFormula)
+            {
+                try
+                {
+                    var cached = cell.CachedValue;
+                    if (!cached.IsBlank && !cached.IsError)
+                    {
+                        return FormatXLCellValue(cached);
+                    }
+                }
+                catch
+                {
+                    // Fall back to runtime evaluation below
+                }
+
+                try
+                {
+                    return FormatXLCellValue(cell.Value);
+                }
+                catch
+                {
+                    return cell.GetString().Trim();
+                }
+            }
+
+            if (cell.DataType == XLDataType.Number)
+            {
+                return cell.GetDouble().ToString("0.####", CultureInfo.InvariantCulture);
+            }
+
+            return cell.GetString().Trim();
+        }
+
+        private static string FormatXLCellValue(XLCellValue value)
+        {
+            if (value.IsBlank || value.IsError) return string.Empty;
+            if (value.IsNumber)
+            {
+                return value.GetNumber().ToString("0.####", CultureInfo.InvariantCulture);
+            }
+            if (value.IsBoolean)
+            {
+                return value.GetBoolean() ? "true" : "false";
+            }
+            return value.ToString().Trim();
         }
 
         private static void ExecNonQuery(SqliteConnection conn, string sql)
