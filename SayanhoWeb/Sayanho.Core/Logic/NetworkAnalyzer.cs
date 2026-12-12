@@ -49,24 +49,20 @@ namespace Sayanho.Core.Logic
 
         public void AnalyzeNetwork()
         {
-            // Reset all current values
+            // Reset all current & voltage drop values unconditionally before every analysis pass
             if (allConnectors.Count > 0)
-            { 
+            {
                 foreach (var connector in allConnectors)
-                {    
-                    if (connector.CurrentValues == null)
-                    {
-                        connector.CurrentValues = new Dictionary<string, string>();
-                        connector.CurrentValues["Current"] = "0 A";
-                        connector.CurrentValues["R_Current"] = "0 A";
-                        connector.CurrentValues["Y_Current"] = "0 A";
-                        connector.CurrentValues["B_Current"] = "0 A";
-                    }
-                    // Initialize Phase property if not exists
-                    if (!connector.CurrentValues.ContainsKey("Phase"))
-                    {
-                        connector.CurrentValues["Phase"] = "";
-                    }
+                {
+                    connector.CurrentValues ??= new Dictionary<string, string>();
+                    connector.CurrentValues["Current"] = "0 A";
+                    connector.CurrentValues["R_Current"] = "0 A";
+                    connector.CurrentValues["Y_Current"] = "0 A";
+                    connector.CurrentValues["B_Current"] = "0 A";
+                    connector.CurrentValues["Phase"] = "";
+                    connector.CurrentValues.Remove("VoltageDrop");
+                    connector.CurrentValues.Remove("VoltageDropCompliant");
+                    connector.CurrentValues.Remove("VoltageDropPercent");
                 }
             }
 
@@ -354,6 +350,8 @@ namespace Sayanho.Core.Logic
 
             // Get the target item
             var targetItem = connector.TargetItem;
+            if (targetItem == null)
+                return;
             
             // Determine the correct voltage to use based on device type
             float currentVoltage = voltage;
@@ -512,8 +510,8 @@ namespace Sayanho.Core.Logic
                 targetItem.Properties.Any())
             {
                 string capStr = targetItem.Properties.First().GetValueOrDefault("Capacity", "50 kVAR");
-                string capNum = new string(capStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
-                if (float.TryParse(capNum, out float kvar) && kvar > 0)
+                var capMatch = System.Text.RegularExpressions.Regex.Match(capStr ?? "", @"(\d+(?:\.\d+)?)");
+                if (capMatch.Success && float.TryParse(capMatch.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float kvar) && kvar > 0)
                 {
                     float lineVoltage = currentVoltage >= 380f ? currentVoltage : 415f;
                     float capCurrent = (float)(kvar * 1000.0 / (1.7320508 * lineVoltage));
@@ -521,49 +519,31 @@ namespace Sayanho.Core.Logic
                     connector.CurrentValues["R_Current"] = $"{capCurrent:F2} A";
                     connector.CurrentValues["Y_Current"] = $"{capCurrent:F2} A";
                     connector.CurrentValues["B_Current"] = $"{capCurrent:F2} A";
-                    CalculateVoltageDropForConnector(connector, capCurrent, lineVoltage);
+                    CalculateVoltageDropForConnector(connector, capCurrent, lineVoltage, targetItem);
                 }
             }
-            // Check if target is a load with power value (or fan/light spec containing wattage like "52W, 1200mm")
-            else if (targetItem.Properties != null && 
-                targetItem.Properties.Any() && 
-                (targetItem.Properties.First().ContainsKey("Power") || targetItem.Properties.First().ContainsKey("Power / Sweep")))
+            // Check if target is a load with power/wattage/capacity rating (excluding switchgear/distribution boards)
+            else if (IsLoadEquipment(targetItem) && TryParseLoadWatts(targetItem, out double power))
             {
-                var pDict = targetItem.Properties.First();
-                string powerStr = pDict.GetValueOrDefault("Power / Sweep", "");
-                if (string.IsNullOrWhiteSpace(powerStr) || !System.Text.RegularExpressions.Regex.IsMatch(powerStr, @"\d"))
-                    powerStr = pDict.GetValueOrDefault("Power", "");
-                var pm = System.Text.RegularExpressions.Regex.Match(powerStr, @"(\d+(?:\.\d+)?)");
-                if (pm.Success && float.TryParse(pm.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float power))
                 {
-                    // Get diversification factor based on load type
-                    double diversificationFactor = 1.0; // Default value
-                    
-                    // Get the load type from the item name
-                    string loadType = targetItem.Name;
-                    
-                    // Apply diversification factor from settings
-                    diversificationFactor = ApplicationSettings.GetDiversificationFactor(loadType);
-                    
-                    // Calculate line current (3-phase balanced I = P/(sqrt(3)*V) when 415V ALL, else I = P/V)
+                    // Get diversification factor and power factor based on load type
+                    string loadType = targetItem.Name ?? string.Empty;
+                    double diversificationFactor = ApplicationSettings.GetDiversificationFactor(loadType);
+                    double powerFactor = ApplicationSettings.GetPowerFactor(loadType);
+
+                    // Calculate line current (3-phase balanced I = P/(sqrt(3)*V*cosPhi) when >=380V ALL, else I = P/(V*cosPhi))
                     bool isThreePhaseBalancedLoad = phase == "ALL" && currentVoltage >= 380f;
                     float current = isThreePhaseBalancedLoad
-                        ? (float)(power * diversificationFactor / (1.7320508 * currentVoltage))
-                        : (float)(power * diversificationFactor / currentVoltage);
-                    
+                        ? (float)(power * diversificationFactor / (1.7320508 * currentVoltage * powerFactor))
+                        : (float)(power * diversificationFactor / (currentVoltage * powerFactor));
+
                     // Store current value in connector properties
                     connector.CurrentValues["Current"] = $"{current:F2} A";
-                    
+
                     // Store which phase this load belongs to in the load's properties
-                    if (targetItem.Properties.First().ContainsKey("Phase"))
-                    {
-                        targetItem.Properties.First()["Phase"] = phase;
-                    }
-                    else
-                    {
-                        targetItem.Properties.First().Add("Phase", phase);
-                    }
-                    
+                    var firstProp = targetItem.Properties!.First();
+                    firstProp["Phase"] = phase;
+
                     // Update phase-specific current values
                     if (phase == "R")
                     {
@@ -585,11 +565,14 @@ namespace Sayanho.Core.Logic
                     }
                     else if (phase == "ALL")
                     {
-                        float phaseCurrentValue = isThreePhaseBalancedLoad ? current : current / 3;
+                        float phaseCurrentValue = isThreePhaseBalancedLoad ? current : current / 3f;
                         connector.CurrentValues["R_Current"] = $"{phaseCurrentValue:F2} A";
                         connector.CurrentValues["Y_Current"] = $"{phaseCurrentValue:F2} A";
                         connector.CurrentValues["B_Current"] = $"{phaseCurrentValue:F2} A";
                     }
+
+                    // Calculate voltage drop for final circuit feeding this load
+                    CalculateVoltageDropForConnector(connector, current, currentVoltage, targetItem);
                 }
             }
             else if (targetItem.Name == "Portal")
@@ -631,22 +614,33 @@ namespace Sayanho.Core.Logic
                             // Continue trace from the jump point
                             TraceAndCalculateCurrent(outC, currentVoltage, phaseType, phase, visited);
 
-                            // Collect currents
-                             if (outC.CurrentValues.ContainsKey("Current"))
-                                totalCurrent += float.Parse(outC.CurrentValues["Current"].Split(' ')[0]);
-                             if (outC.CurrentValues.ContainsKey("R_Current"))
-                                rPhaseCurrent += float.Parse(outC.CurrentValues["R_Current"].Split(' ')[0]);
-                             if (outC.CurrentValues.ContainsKey("Y_Current"))
-                                yPhaseCurrent += float.Parse(outC.CurrentValues["Y_Current"].Split(' ')[0]);
-                             if (outC.CurrentValues.ContainsKey("B_Current"))
-                                bPhaseCurrent += float.Parse(outC.CurrentValues["B_Current"].Split(' ')[0]);
+                            // Collect currents safely without throwing FormatException
+                            if (outC.CurrentValues.TryGetValue("Current", out var cStr) &&
+                                float.TryParse(cStr.Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float parsedC))
+                                totalCurrent += parsedC;
+                            if (outC.CurrentValues.TryGetValue("R_Current", out var rStr) &&
+                                float.TryParse(rStr.Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float parsedR))
+                                rPhaseCurrent += parsedR;
+                            if (outC.CurrentValues.TryGetValue("Y_Current", out var yStr) &&
+                                float.TryParse(yStr.Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float parsedY))
+                                yPhaseCurrent += parsedY;
+                            if (outC.CurrentValues.TryGetValue("B_Current", out var bStr) &&
+                                float.TryParse(bStr.Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out float parsedB))
+                                bPhaseCurrent += parsedB;
                         }
 
-                        // Update THIS incoming connector with the aggregated current
-                        connector.CurrentValues["Current"] = $"{totalCurrent:F2} A";
+                        // For 3-phase feeders, line current is worst-case phase current max(R, Y, B)
+                        bool isThreePhaseLink = phase == "ALL" || currentVoltage >= 380f;
+                        float phaseMax = Math.Max(rPhaseCurrent, Math.Max(yPhaseCurrent, bPhaseCurrent));
+                        float effectiveCurrent = isThreePhaseLink && phaseMax > 0 ? phaseMax : totalCurrent;
+
+                        // Update THIS incoming connector with the aggregated current and calculate VD
+                        connector.CurrentValues["Current"] = $"{effectiveCurrent:F2} A";
                         connector.CurrentValues["R_Current"] = $"{rPhaseCurrent:F2} A";
                         connector.CurrentValues["Y_Current"] = $"{yPhaseCurrent:F2} A";
                         connector.CurrentValues["B_Current"] = $"{bPhaseCurrent:F2} A";
+
+                        CalculateVoltageDropForConnector(connector, effectiveCurrent, currentVoltage, targetItem);
                     }
                 }
             }
@@ -1177,26 +1171,46 @@ namespace Sayanho.Core.Logic
                     {
                         string cfg = targetItem.Properties?.FirstOrDefault()?.GetValueOrDefault("Phase Configuration", "") ?? "";
                         bool threePhOut = cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase);
+                        bool threePhIn = cfg.Contains("3-Ph In", StringComparison.OrdinalIgnoreCase) || threePhOut ||
+                                         (string.IsNullOrWhiteSpace(cfg) && currentVoltage >= 380f);
                         float outV = threePhOut ? 415f : 230f;
                         string outPhase = threePhOut ? "ALL" : (string.IsNullOrEmpty(phase) || phase == "ALL" ? "R" : phase);
-                        float scale = (currentVoltage > 0 && outV != currentVoltage) ? (outV / currentVoltage) : 1f;
+                        const float upsEfficiency = 0.92f;
 
                         foreach (var outConnector in outgoingConnectors)
                         {
                             TraceAndCalculateCurrent(outConnector, outV, threePhOut ? "3-phase" : "1-phase", outPhase, visited);
 
-                            if (outConnector.CurrentValues.ContainsKey("Current") &&
-                                float.TryParse(outConnector.CurrentValues["Current"].Split(' ')[0], out float branchCurrent))
+                            float branchCurrent = 0, rBranchCurrent = 0, yBranchCurrent = 0, bBranchCurrent = 0;
+                            if (outConnector.CurrentValues.ContainsKey("Current"))
+                                float.TryParse(outConnector.CurrentValues["Current"].Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out branchCurrent);
+                            if (outConnector.CurrentValues.ContainsKey("R_Current"))
+                                float.TryParse(outConnector.CurrentValues["R_Current"].Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out rBranchCurrent);
+                            if (outConnector.CurrentValues.ContainsKey("Y_Current"))
+                                float.TryParse(outConnector.CurrentValues["Y_Current"].Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out yBranchCurrent);
+                            if (outConnector.CurrentValues.ContainsKey("B_Current"))
+                                float.TryParse(outConnector.CurrentValues["B_Current"].Split(' ')[0], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out bBranchCurrent);
+
+                            if (threePhIn && !threePhOut)
+                            {
+                                // 3-Phase Input rectifier feeding 1-Phase output: draw balanced 3-phase power P_out / (sqrt(3)*V_in*eta)
+                                float inV = currentVoltage > 0 ? currentVoltage : 415f;
+                                float balancedInLine = (float)((outV * branchCurrent) / (1.7320508 * inV * upsEfficiency));
+                                totalCurrent += balancedInLine;
+                                rPhaseCurrent += balancedInLine;
+                                yPhaseCurrent += balancedInLine;
+                                bPhaseCurrent += balancedInLine;
+                            }
+                            else
+                            {
+                                float scale = (currentVoltage > 0 && outV != currentVoltage)
+                                    ? (outV / (currentVoltage * upsEfficiency))
+                                    : (1f / upsEfficiency);
                                 totalCurrent += branchCurrent * scale;
-                            if (outConnector.CurrentValues.ContainsKey("R_Current") &&
-                                float.TryParse(outConnector.CurrentValues["R_Current"].Split(' ')[0], out float rBranchCurrent))
                                 rPhaseCurrent += rBranchCurrent * scale;
-                            if (outConnector.CurrentValues.ContainsKey("Y_Current") &&
-                                float.TryParse(outConnector.CurrentValues["Y_Current"].Split(' ')[0], out float yBranchCurrent))
                                 yPhaseCurrent += yBranchCurrent * scale;
-                            if (outConnector.CurrentValues.ContainsKey("B_Current") &&
-                                float.TryParse(outConnector.CurrentValues["B_Current"].Split(' ')[0], out float bBranchCurrent))
                                 bPhaseCurrent += bBranchCurrent * scale;
+                            }
                         }
                     }
                     else
@@ -1248,57 +1262,185 @@ namespace Sayanho.Core.Logic
                         }
                     }
                     
+                    // For 3-phase feeders (or balanced 3-phase distribution), conductor/line current is max(R, Y, B)
+                    // rather than scalar R + Y + B (which overstates balanced 3-phase feeder current by 3x).
+                    bool isThreePhaseFeeder = phase == "ALL" || currentVoltage >= 380f;
+                    float maxPhaseCurrent = Math.Max(rPhaseCurrent, Math.Max(yPhaseCurrent, bPhaseCurrent));
+                    float effectiveCurrent = (isThreePhaseFeeder && maxPhaseCurrent > 0) ? maxPhaseCurrent : totalCurrent;
+
                     // Set current for this connector
-                    connector.CurrentValues["Current"] = $"{totalCurrent:F2} A";
-                    
+                    connector.CurrentValues["Current"] = $"{effectiveCurrent:F2} A";
+
                     // Set phase-specific currents
                     connector.CurrentValues["R_Current"] = $"{rPhaseCurrent:F2} A";
                     connector.CurrentValues["Y_Current"] = $"{yPhaseCurrent:F2} A";
                     connector.CurrentValues["B_Current"] = $"{bPhaseCurrent:F2} A";
 
-                    // Calculate Voltage Drop
-                    CalculateVoltageDropForConnector(connector, totalCurrent, currentVoltage);
+                    // Calculate Voltage Drop using true line current
+                    CalculateVoltageDropForConnector(connector, effectiveCurrent, currentVoltage, targetItem);
                 }
             }
         }
 
-        private void CalculateVoltageDropForConnector(Connector connector, float current, float systemVoltage)
+        public static bool IsLoadEquipment(CanvasItem item)
         {
-            if (IsEarthingConnector(connector) || connector.Properties == null || !connector.Properties.Any() || connector.Length <= 0)
+            if (item == null || item.Properties == null || !item.Properties.Any())
+                return false;
+
+            string name = item.Name ?? string.Empty;
+            if (name.Equals("Source", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("DB", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Panel", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Switch", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("MCB", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("MCCB", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("RCCB", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Busbar", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Rising Mains", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Transformer", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("DG Set", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("UPS", StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("Portal", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Earth", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Cable Tray", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Lightning", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var p = item.Properties.First();
+            return p.ContainsKey("Power") ||
+                   p.ContainsKey("Power / Sweep") ||
+                   p.ContainsKey("Wattage / Spec") ||
+                   p.ContainsKey("Wattage") ||
+                   p.ContainsKey("Capacity") ||
+                   p.ContainsKey("Capacity / Spec") ||
+                   p.ContainsKey("Capacity & Stops");
+        }
+
+        /// <summary>
+        /// Parses electrical load wattage (W) from any standard CanvasItem property key
+        /// ("Power / Sweep", "Power", "Wattage / Spec", "Wattage", "Capacity", "Capacity / Spec", "Capacity & Stops"),
+        /// handling W, kW, kVA, HP, TR/Ton, and range strings like "1400W - 2200W".
+        /// </summary>
+        public static bool TryParseLoadWatts(CanvasItem? item, out double watts)
+        {
+            watts = 0;
+            if (item?.Properties == null || !item.Properties.Any())
+                return false;
+
+            var pDict = item.Properties.First();
+            string[] candidateKeys =
+            {
+                "Power / Sweep",
+                "Power",
+                "Wattage / Spec",
+                "Wattage",
+                "Capacity / Spec",
+                "Capacity & Stops",
+                "Capacity"
+            };
+
+            foreach (var key in candidateKeys)
+            {
+                if (!pDict.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+                    continue;
+
+                var matches = System.Text.RegularExpressions.Regex.Matches(raw, @"(\d+(?:\.\d+)?)");
+                if (matches.Count == 0)
+                    continue;
+
+                // For ranges like "20-35W" or "1400W - 2200W", only treat leading range before ',' as wattage range
+                string primarySegment = raw.Split(',')[0];
+                var primaryMatches = System.Text.RegularExpressions.Regex.Matches(primarySegment, @"(\d+(?:\.\d+)?)");
+                if (primaryMatches.Count == 0)
+                    primaryMatches = matches;
+
+                double val = 0;
+                // If hyphenated range in primary segment (e.g. "1400W - 2200W"), take conservative upper bound
+                if (primarySegment.Contains('-') && primaryMatches.Count >= 2)
+                {
+                    foreach (System.Text.RegularExpressions.Match m in primaryMatches)
+                    {
+                        if (double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double candidate) &&
+                            candidate > val)
+                        {
+                            val = candidate;
+                        }
+                    }
+                }
+                else
+                {
+                    double.TryParse(primaryMatches[0].Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out val);
+                }
+
+                if (val <= 0)
+                    continue;
+
+                if (System.Text.RegularExpressions.Regex.IsMatch(raw, @"\bkW\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    val *= 1000.0;
+                else if (System.Text.RegularExpressions.Regex.IsMatch(raw, @"\bkVA\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    val *= 1000.0 * ApplicationSettings.GetPowerFactor(item.Name);
+                else if (System.Text.RegularExpressions.Regex.IsMatch(raw, @"\bHP\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    val *= 746.0;
+                else if (System.Text.RegularExpressions.Regex.IsMatch(raw, @"\b(?:TR|Ton(?:s)?)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    val *= 1500.0;
+
+                watts = val;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void CalculateVoltageDropForConnector(Connector connector, float current, float systemVoltage, CanvasItem? targetItem = null)
+        {
+            if (IsEarthingConnector(connector) || connector.Properties == null || !connector.Properties.Any())
+                return;
+
+            double lengthMeters = connector.Length;
+            if (lengthMeters <= 0 && connector.Properties.TryGetValue("Length", out var lenStr))
+            {
+                var lm = System.Text.RegularExpressions.Regex.Match(lenStr ?? "", @"(\d+(?:\.\d+)?)");
+                if (lm.Success)
+                    double.TryParse(lm.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out lengthMeters);
+            }
+            if (lengthMeters <= 0 || systemVoltage <= 0)
                 return;
 
             try
             {
                 // Extract properties
-                string conductor = connector.Properties.ContainsKey("Material") ? connector.Properties["Material"] : 
+                string conductor = connector.Properties.ContainsKey("Material") ? connector.Properties["Material"] :
                                   (connector.Properties.ContainsKey("Conductor") ? connector.Properties["Conductor"] : "Copper");
-                
+
                 string sizeStr = connector.Properties.ContainsKey("Size") ? connector.Properties["Size"] : "0";
-                // Remove "sq.mm" or other suffixes if present
-                sizeStr = new string(sizeStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
-                double size = double.TryParse(sizeStr, out double s) ? s : 0;
+                var sizeMatch = System.Text.RegularExpressions.Regex.Match(sizeStr ?? "", @"(\d+(?:\.\d+)?)");
+                double size = sizeMatch.Success && double.TryParse(sizeMatch.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double s) ? s : 0;
 
                 string coreCategory = connector.Properties.ContainsKey("Core") ? connector.Properties["Core"] : "Twin Core";
-                
                 bool isWire = connector.MaterialType == "Wiring";
+                string connPhase = connector.CurrentValues.GetValueOrDefault("Phase", "");
+                bool isThreePhase = systemVoltage >= 380f ||
+                    string.Equals(connPhase, "ALL", StringComparison.OrdinalIgnoreCase) ||
+                    (!isWire && (coreCategory.Contains("3", StringComparison.OrdinalIgnoreCase) ||
+                                 coreCategory.Contains("4", StringComparison.OrdinalIgnoreCase) ||
+                                 coreCategory.Contains("Multi", StringComparison.OrdinalIgnoreCase)));
+
+                double pf = ApplicationSettings.GetPowerFactor(targetItem?.Name ?? connector.TargetItem?.Name);
+                double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(targetItem ?? connector.TargetItem);
 
                 if (size > 0)
                 {
-                    double voltageDrop = 0;
-                    if (isWire)
-                    {
-                        voltageDrop = VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, connector.Length);
-                    }
-                    else
-                    {
-                        voltageDrop = VoltageDropCalculator.CalculateCableVoltageDrop(conductor, coreCategory, size, current, connector.Length);
-                    }
+                    double voltageDrop = isWire
+                        ? VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, lengthMeters, isThreePhase, pf)
+                        : VoltageDropCalculator.CalculateCableVoltageDrop(conductor, size, current, lengthMeters, isThreePhase, pf);
 
                     connector.CurrentValues["VoltageDrop"] = $"{voltageDrop:F3} V";
-                    
+
                     bool isCompliant = VoltageDropCalculator.CheckVoltageDropCompliance(
-                        conductor, size, current, connector.Length, -1, systemVoltage, isWire, coreCategory);
-                    
+                        conductor, size, current, lengthMeters, isThreePhase, allowedPercent, systemVoltage, isWire, pf);
+
                     connector.CurrentValues["VoltageDropCompliant"] = isCompliant.ToString();
                     connector.CurrentValues["VoltageDropPercent"] = $"{(voltageDrop / systemVoltage * 100):F2}%";
                 }
@@ -1399,8 +1541,8 @@ namespace Sayanho.Core.Logic
             {
                 if (conn.CurrentValues == null) continue;
                 if (!conn.CurrentValues.TryGetValue("VoltageDropPercent", out var vdPctStr)) continue;
-                string clean = new string(vdPctStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
-                if (double.TryParse(clean, out double vdPct))
+                var vdMatch = System.Text.RegularExpressions.Regex.Match(vdPctStr ?? "", @"(\d+(?:\.\d+)?)");
+                if (vdMatch.Success && double.TryParse(vdMatch.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double vdPct))
                 {
                     double limit = VoltageDropCalculator.GetAllowedVoltageDropPercentage(conn.TargetItem);
                     if (vdPct > limit)

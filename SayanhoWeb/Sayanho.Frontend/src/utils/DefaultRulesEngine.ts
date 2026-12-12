@@ -186,7 +186,7 @@ const LOAD_ITEMS: ItemRule[] = [
             connectionPoints: { "in": { x: 30, y: 0 } }
         },
         defaults: {
-            properties: { "Power": "40 W", "Description": "Exhaust Fan", "Type": "Appliance" }
+            properties: { "Power": "40 W", "Type": "Heavy Duty Exhaust Fan", "Description": "Exhaust Fan (Dept. SoR)" }
         }
     },
     {
@@ -846,8 +846,8 @@ const OTHER_ITEMS: ItemRule[] = [
         },
         defaults: {
             properties: {
-                "Item": "Copper Earth Busbar 50x5 mm",
-                "Material / Spec": "Electrolytic Copper 50 mm x 5 mm on DMC Insulators",
+                "Type": "Copper Earth Busbar",
+                "Size / Spec": "50x5 mm Copper Strip on Surface",
                 "Length": "1",
                 "Taps": "6",
                 "Unit": "Meter"

@@ -636,12 +636,21 @@ async function createProperSldItem(
     // hand-written onto each symbol. Layout is the single source of truth.
     {
         const layoutDef = LAYOUT_COMPONENT_DEFINITIONS[layoutComp.type];
-        const layoutWatts = Number(layoutComp.properties?.wattage ?? layoutDef?.defaultWattage ?? 0);
-        if (Number.isFinite(layoutWatts) && layoutWatts > 0) {
+        const explicitWatts = Number(layoutComp.properties?.wattage);
+        const existingPower = newItem.properties[0]?.['Power'] || newItem.properties[0]?.['Power / Sweep'] || newItem.properties[0]?.['Wattage / Spec'];
+        if (Number.isFinite(explicitWatts) && explicitWatts > 0) {
             newItem.properties[0] = {
                 ...newItem.properties[0],
-                'Power': `${layoutWatts} W`,
+                'Power': `${explicitWatts} W`,
             };
+        } else if (!existingPower) {
+            const defWatts = Number(layoutDef?.defaultWattage ?? 0);
+            if (Number.isFinite(defWatts) && defWatts > 0) {
+                newItem.properties[0] = {
+                    ...newItem.properties[0],
+                    'Power': `${defWatts} W`,
+                };
+            }
         }
     }
 
@@ -669,7 +678,7 @@ async function createProperSldItem(
         "HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch",
         "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber",
         "LT Cubical Panel", "VCB Panel", "Transformer", "DG Set", "Rising Mains",
-        "Air Conditioning", "Fire Alarm System"
+        "Air Conditioning", "Fire Alarm System", "Earth Busbar"
     ].includes(sldName)) {
         // Initialize logic...
         try {
@@ -731,12 +740,30 @@ function createConnector(
           (!downstreamComp || getHierarchyLevel(downstreamComp.type) <= 5 || downstreamComp.type === 'industrial_socket_32a' || downstreamComp.type === 'passenger_lift')
         : false;
 
+    const resolvePointKey = (item: CanvasItem, preferred: string[], prefix: string): string => {
+        const keys = Object.keys(item.connectionPoints || {});
+        if (keys.length === 0) return prefix;
+        for (const cand of preferred) {
+            if (keys.includes(cand)) return cand;
+        }
+        const matched = keys.find(k => k.toLowerCase().startsWith(prefix.toLowerCase()));
+        return matched || keys[0];
+    };
+
+    const isEarthLink = ['Earthing', 'Earth Busbar'].includes(source.name) || ['Earthing', 'Earth Busbar'].includes(target.name);
+    const sourcePointKey = isEarthLink
+        ? resolvePointKey(source, ['earth_out1', 'earth_left', 'earth_right', 'out'], 'earth')
+        : resolvePointKey(source, ['out', 'out1', 'out1_Red Phase', 'port'], 'out');
+    const targetPointKey = isEarthLink
+        ? resolvePointKey(target, ['in', 'earth_tap1', 'earth_left', 'earth_right'], 'in')
+        : resolvePointKey(target, ['in', 'in1', 'port'], 'in');
+
     return {
         sourceItem: source,
-        sourcePointKey: 'out',
+        sourcePointKey,
         targetItem: target,
-        targetPointKey: 'in',
-        materialType: isUpstreamCableFeeder ? 'Cable' : 'Wiring',
+        targetPointKey,
+        materialType: isEarthLink ? 'Earthing' : (isUpstreamCableFeeder ? 'Cable' : 'Wiring'),
         properties: { Length: String(length) },
         length
     };

@@ -84,6 +84,8 @@ namespace Sayanho.Core.Models
         public double CostIndexFactor { get; set; }
         public double ContingencyPercentage { get; set; }
         public double SubTotal { get; set; }
+        public double TaxAmount { get; set; }
+        public double LwcAmount { get; set; }
         public double ContingencyAmount { get; set; }
         public double GrandTotal { get; set; }
         public double SayTotal { get; set; }
@@ -94,5 +96,6 @@ namespace Sayanho.Core.Models
         public double TotalDiversifiedKw { get; set; }
         public List<CpwdEstimateSubHeadSummary> SubHeads { get; set; } = new();
         public List<CpwdEstimateLineSummary> TopItems { get; set; } = new();
+        public List<string> Warnings { get; set; } = new();
     }
 }

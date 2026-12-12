@@ -8,8 +8,8 @@ import { CacheService } from './CacheService';
 import { API_URL, AUTH_TOKEN_KEY } from '../config/api';
 import { serverWake } from './serverWakeService';
 
-// Debug logging for API
-const DEBUG = true;
+// Debug logging for API (development only)
+const DEBUG = import.meta.env.DEV;
 let __reqId = 0;
 
 /**

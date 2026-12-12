@@ -188,8 +188,20 @@ export class NetworkAnalyzer {
             connector.currentValues["Phase"] = "";
         });
 
-        // Find all sources (only "Source" items)
+        // Find all sources (plus standalone DG Set / substation roots when acting as roots)
         const sources = this.allItems.filter(item => item.name === "Source");
+        const dgRoots = this.allItems.filter(item =>
+            item.name === "DG Set" &&
+            !this.allConnectors.some(c => c.targetItem?.uniqueID === item.uniqueID && !isEarthingConnector(c))
+        );
+        if (sources.length === 0) {
+            const subRoots = this.allItems.filter(item =>
+                (item.name === "VCB Panel" || item.name === "Transformer") &&
+                !this.allConnectors.some(c => c.targetItem?.uniqueID === item.uniqueID && !isEarthingConnector(c))
+            );
+            sources.push(...subRoots);
+        }
+        sources.push(...dgRoots);
 
         // Process each source
         sources.forEach(source => {
@@ -203,11 +215,20 @@ export class NetworkAnalyzer {
             }
 
             let voltage = 230;
-            if (voltageStr.includes("415")) voltage = 415;
-            else if (voltageStr.includes("440")) voltage = 440;
+            if (source.name === "VCB Panel") voltage = 11000;
+            else if (source.name === "DG Set" || source.name === "Transformer") {
+                voltage = 415;
+                phaseType = "3-phase";
+            } else if (voltageStr.includes("11000") || voltageStr.toLowerCase().includes("11 kv")) {
+                voltage = 11000;
+            } else if (voltageStr.includes("415") || phaseType.includes("3-phase")) {
+                voltage = 415;
+            } else if (voltageStr.includes("440")) {
+                voltage = 440;
+            }
 
             const sourceConnectors = this.allConnectors.filter(c =>
-                c.sourceItem.uniqueID === source.uniqueID && !isEarthingConnector(c)
+                c.sourceItem?.uniqueID === source.uniqueID && !isEarthingConnector(c)
             );
 
             sourceConnectors.forEach(connector => {
@@ -252,6 +273,7 @@ export class NetworkAnalyzer {
         visitedNets: Set<string>
     ): void {
         if (isEarthingConnector(connector)) return;
+        if (!connector?.targetItem?.uniqueID || !connector?.sourceItem?.uniqueID) return;
         const edgeKey = this.getConnectorKey(connector);
         if (visited.has(edgeKey)) return;
         visited.add(edgeKey);
@@ -273,7 +295,7 @@ export class NetworkAnalyzer {
             if (sourceItem?.name === "SPN DB") {
                 currentVoltage = 230;
                 // Try to find phase feeding this SPN DB
-                const incoming = this.allConnectors.find(c => c.targetItem.uniqueID === sourceItem.uniqueID);
+                const incoming = this.allConnectors.find(c => c.targetItem?.uniqueID === sourceItem.uniqueID);
                 phase = incoming?.currentValues?.["Phase"] || "R";
             } else if (sourceItem?.name?.includes("HTPN")) {
                 currentVoltage = 230;
@@ -286,7 +308,7 @@ export class NetworkAnalyzer {
                     if (sourceItem.properties?.[0]?.["Voltage"]?.includes("DP") || sourceItem.properties?.[0]?.["Voltage"]?.includes("230V")) {
                         currentVoltage = 230;
                         // Try to find phase feeding this switch
-                        const incoming = this.allConnectors.find(c => c.targetItem.uniqueID === sourceItem.uniqueID);
+                        const incoming = this.allConnectors.find(c => c.targetItem?.uniqueID === sourceItem.uniqueID);
                         phase = incoming?.currentValues?.["Phase"] || "R";
                     }
                 } else {
@@ -295,11 +317,11 @@ export class NetworkAnalyzer {
                     phase = "ALL";
                     if (sourceItem.properties?.[0]?.["Voltage"]?.includes("DP")) {
                         currentVoltage = 230;
-                        const incoming = this.allConnectors.find(c => c.targetItem.uniqueID === sourceItem.uniqueID);
+                        const incoming = this.allConnectors.find(c => c.targetItem?.uniqueID === sourceItem.uniqueID);
                         phase = incoming?.currentValues?.["Phase"] || "R";
                     }
                 }
-            } else if (sourceItem?.name?.includes("VTPN") || sourceItem?.name === "LT Cubical Panel") {
+            } else if (sourceItem?.name?.includes("VTPN") || sourceItem?.name === "LT Cubical Panel" || sourceItem?.name === "Transformer" || sourceItem?.name === "VCB Panel" || sourceItem?.name === "DG Set" || sourceItem?.name?.includes("Rising Mains")) {
                 phase = "ALL";
             } else if (sourceItem?.name === "Source") {
                 if (sourceItem.properties?.[0]?.["Type"]?.includes("3-phase")) {
@@ -309,7 +331,7 @@ export class NetworkAnalyzer {
                 }
             } else if (sourceItem) {
                 // Inherit from incoming
-                const incoming = this.allConnectors.find(c => c.targetItem.uniqueID === sourceItem.uniqueID);
+                const incoming = this.allConnectors.find(c => c.targetItem?.uniqueID === sourceItem.uniqueID);
                 phase = incoming?.currentValues?.["Phase"] || "R";
             }
         }
@@ -317,38 +339,54 @@ export class NetworkAnalyzer {
         if (!connector.currentValues) connector.currentValues = {};
         connector.currentValues["Phase"] = phase;
 
+        // Handle APFC capacitor bank branch current from kVAR
+        if (targetItem.name === "APFC Panel" && targetItem.properties?.[0]) {
+            const capStr = targetItem.properties[0]["Capacity"] || "50 kVAR";
+            const capNum = parseFloat((capStr.match(/[\d]+(?:\.[\d]+)?/) || [])[0] || "0");
+            if (capNum > 0) {
+                const lineV = currentVoltage >= 380 ? currentVoltage : 415;
+                const capCurrent = (capNum * 1000) / (1.7320508 * lineV);
+                connector.currentValues["Current"] = `${capCurrent.toFixed(2)} A`;
+                connector.currentValues["R_Current"] = `${capCurrent.toFixed(2)} A`;
+                connector.currentValues["Y_Current"] = `${capCurrent.toFixed(2)} A`;
+                connector.currentValues["B_Current"] = `${capCurrent.toFixed(2)} A`;
+            }
+            return;
+        }
+
         // Check if target is a load
-        if (targetItem.properties?.[0]?.["Power"]) {
-            const powerStr = targetItem.properties[0]["Power"];
-            const power = parseFloat(powerStr.split(' ')[0]);
+        const parsedPower = this.isLoadEquipment(targetItem) ? this.parseLoadWatts(targetItem) : null;
+        if (parsedPower !== null && parsedPower > 0) {
+            const diversificationFactor = ApplicationSettings.getDiversificationFactor(targetItem.name);
+            const powerFactor = ApplicationSettings.getPowerFactor(targetItem.name);
+            const isThreePhaseBalanced = phase === "ALL" && currentVoltage >= 380;
+            const current = isThreePhaseBalanced
+                ? (parsedPower * diversificationFactor) / (1.7320508 * currentVoltage * powerFactor)
+                : (parsedPower * diversificationFactor) / (currentVoltage * powerFactor);
 
-            if (!isNaN(power)) {
-                const diversificationFactor = ApplicationSettings.getDiversificationFactor(targetItem.name);
-                const current = (power * diversificationFactor) / currentVoltage;
+            connector.currentValues["Current"] = `${current.toFixed(2)} A`;
 
-                connector.currentValues["Current"] = `${current.toFixed(2)} A`;
+            if (!targetItem.properties) targetItem.properties = [{}];
+            if (!targetItem.properties[0]) targetItem.properties[0] = {};
+            targetItem.properties[0]["Phase"] = phase;
 
-                if (!targetItem.properties[0]) targetItem.properties[0] = {};
-                targetItem.properties[0]["Phase"] = phase;
-
-                if (phase === "R") {
-                    connector.currentValues["R_Current"] = `${current.toFixed(2)} A`;
-                    connector.currentValues["Y_Current"] = "0 A";
-                    connector.currentValues["B_Current"] = "0 A";
-                } else if (phase === "Y") {
-                    connector.currentValues["R_Current"] = "0 A";
-                    connector.currentValues["Y_Current"] = `${current.toFixed(2)} A`;
-                    connector.currentValues["B_Current"] = "0 A";
-                } else if (phase === "B") {
-                    connector.currentValues["R_Current"] = "0 A";
-                    connector.currentValues["Y_Current"] = "0 A";
-                    connector.currentValues["B_Current"] = `${current.toFixed(2)} A`;
-                } else if (phase === "ALL") {
-                    const phaseCurrent = current / 3;
-                    connector.currentValues["R_Current"] = `${phaseCurrent.toFixed(2)} A`;
-                    connector.currentValues["Y_Current"] = `${phaseCurrent.toFixed(2)} A`;
-                    connector.currentValues["B_Current"] = `${phaseCurrent.toFixed(2)} A`;
-                }
+            if (phase === "R") {
+                connector.currentValues["R_Current"] = `${current.toFixed(2)} A`;
+                connector.currentValues["Y_Current"] = "0 A";
+                connector.currentValues["B_Current"] = "0 A";
+            } else if (phase === "Y") {
+                connector.currentValues["R_Current"] = "0 A";
+                connector.currentValues["Y_Current"] = `${current.toFixed(2)} A`;
+                connector.currentValues["B_Current"] = "0 A";
+            } else if (phase === "B") {
+                connector.currentValues["R_Current"] = "0 A";
+                connector.currentValues["Y_Current"] = "0 A";
+                connector.currentValues["B_Current"] = `${current.toFixed(2)} A`;
+            } else if (phase === "ALL") {
+                const phaseCurrent = isThreePhaseBalanced ? current : current / 3;
+                connector.currentValues["R_Current"] = `${phaseCurrent.toFixed(2)} A`;
+                connector.currentValues["Y_Current"] = `${phaseCurrent.toFixed(2)} A`;
+                connector.currentValues["B_Current"] = `${phaseCurrent.toFixed(2)} A`;
             }
         } else {
             // Special handling: Portal bridging across sheets
@@ -377,7 +415,7 @@ export class NetworkAnalyzer {
 
                 // Trace from counterpart's outgoing connectors
                 // We ignore 'Direction' property and rely on connectivity.
-                const outFromCounterpart = this.allConnectors.filter(c => c.sourceItem.uniqueID === counterpart.uniqueID);
+                const outFromCounterpart = this.allConnectors.filter(c => c.sourceItem?.uniqueID === counterpart.uniqueID && !isEarthingConnector(c));
 
                 if (outFromCounterpart.length > 0) {
                     let totalCurrent = 0;
@@ -393,7 +431,11 @@ export class NetworkAnalyzer {
                         bPhaseCurrent += this.parseCurrent(outC.currentValues?.["B_Current"]);
                     });
 
-                    connector.currentValues["Current"] = `${totalCurrent.toFixed(2)} A`;
+                    const isThreePhaseLink = phase === "ALL" || currentVoltage >= 380;
+                    const phaseMax = Math.max(rPhaseCurrent, yPhaseCurrent, bPhaseCurrent);
+                    const effectiveCurrent = isThreePhaseLink && phaseMax > 0 ? phaseMax : totalCurrent;
+
+                    connector.currentValues["Current"] = `${effectiveCurrent.toFixed(2)} A`;
                     connector.currentValues["R_Current"] = `${rPhaseCurrent.toFixed(2)} A`;
                     connector.currentValues["Y_Current"] = `${yPhaseCurrent.toFixed(2)} A`;
                     connector.currentValues["B_Current"] = `${bPhaseCurrent.toFixed(2)} A`;
@@ -403,7 +445,7 @@ export class NetworkAnalyzer {
 
             // Trace outgoing connectors (ignore protective/system earthing links)
             const outgoingConnectors = this.allConnectors.filter(c =>
-                c.sourceItem.uniqueID === targetItem.uniqueID && !isEarthingConnector(c)
+                c.sourceItem?.uniqueID === targetItem.uniqueID && !isEarthingConnector(c)
             );
 
             if (outgoingConnectors.length > 0) {
@@ -591,6 +633,49 @@ export class NetworkAnalyzer {
                         yPhaseCurrent += this.parseCurrent(outConnector.currentValues?.["Y_Current"]);
                         bPhaseCurrent += this.parseCurrent(outConnector.currentValues?.["B_Current"]);
                     });
+                } else if (targetItem.name?.includes("Transformer")) {
+                    outgoingConnectors.forEach(outConnector => {
+                        this.traceAndCalculateCurrent(outConnector, 415, "3-phase", "ALL", visited, visitedNets);
+                        totalCurrent += this.parseCurrent(outConnector.currentValues?.["Current"]);
+                        rPhaseCurrent += this.parseCurrent(outConnector.currentValues?.["R_Current"]);
+                        yPhaseCurrent += this.parseCurrent(outConnector.currentValues?.["Y_Current"]);
+                        bPhaseCurrent += this.parseCurrent(outConnector.currentValues?.["B_Current"]);
+                    });
+                    if (currentVoltage >= 3300) {
+                        const ratio = 415 / currentVoltage;
+                        totalCurrent *= ratio;
+                        rPhaseCurrent *= ratio;
+                        yPhaseCurrent *= ratio;
+                        bPhaseCurrent *= ratio;
+                    }
+                } else if (targetItem.name === "UPS") {
+                    const cfg = (targetItem.properties?.[0] as Record<string, string>)?.["Phase Configuration"] || "";
+                    const threePhOut = cfg.toLowerCase().includes("3-ph out");
+                    const threePhIn = cfg.toLowerCase().includes("3-ph in") || threePhOut || (!cfg && currentVoltage >= 380);
+                    const outV = threePhOut ? 415 : 230;
+                    const outPhase = threePhOut ? "ALL" : (!phase || phase === "ALL" ? "R" : phase);
+                    const eta = 0.92;
+                    outgoingConnectors.forEach(outConnector => {
+                        this.traceAndCalculateCurrent(outConnector, outV, threePhOut ? "3-phase" : "1-phase", outPhase, visited, visitedNets);
+                        const bc = this.parseCurrent(outConnector.currentValues?.["Current"]);
+                        const rc = this.parseCurrent(outConnector.currentValues?.["R_Current"]);
+                        const yc = this.parseCurrent(outConnector.currentValues?.["Y_Current"]);
+                        const bbc = this.parseCurrent(outConnector.currentValues?.["B_Current"]);
+                        if (threePhIn && !threePhOut) {
+                            const inV = currentVoltage > 0 ? currentVoltage : 415;
+                            const balancedIn = (outV * bc) / (1.7320508 * inV * eta);
+                            totalCurrent += balancedIn;
+                            rPhaseCurrent += balancedIn;
+                            yPhaseCurrent += balancedIn;
+                            bPhaseCurrent += balancedIn;
+                        } else {
+                            const scale = currentVoltage > 0 && outV !== currentVoltage ? outV / (currentVoltage * eta) : 1 / eta;
+                            totalCurrent += bc * scale;
+                            rPhaseCurrent += rc * scale;
+                            yPhaseCurrent += yc * scale;
+                            bPhaseCurrent += bbc * scale;
+                        }
+                    });
                 } else {
                     // Generic component
                     outgoingConnectors.forEach(outConnector => {
@@ -602,12 +687,47 @@ export class NetworkAnalyzer {
                     });
                 }
 
-                connector.currentValues["Current"] = `${totalCurrent.toFixed(2)} A`;
+                const isThreePhaseFeeder = phase === "ALL" || currentVoltage >= 380;
+                const phaseMax = Math.max(rPhaseCurrent, yPhaseCurrent, bPhaseCurrent);
+                const effectiveCurrent = isThreePhaseFeeder && phaseMax > 0 ? phaseMax : totalCurrent;
+
+                connector.currentValues["Current"] = `${effectiveCurrent.toFixed(2)} A`;
                 connector.currentValues["R_Current"] = `${rPhaseCurrent.toFixed(2)} A`;
                 connector.currentValues["Y_Current"] = `${yPhaseCurrent.toFixed(2)} A`;
                 connector.currentValues["B_Current"] = `${bPhaseCurrent.toFixed(2)} A`;
             }
         }
+    }
+
+    private isLoadEquipment(item: CanvasItem): boolean {
+        const name = item?.name || '';
+        if (!name) return false;
+        if (name === 'Source' || name === 'Portal' || name === 'UPS' ||
+            /db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set|earth|cable tray|lightning/i.test(name)) {
+            return false;
+        }
+        return true;
+    }
+
+    private parseLoadWatts(item: CanvasItem): number | null {
+        const p = (item.properties?.[0] || {}) as Record<string, string>;
+        const keys = ['Power / Sweep', 'Power', 'Wattage / Spec', 'Wattage', 'Capacity / Spec', 'Capacity & Stops', 'Capacity'];
+        for (const k of keys) {
+            const raw = p[k];
+            if (!raw || !raw.trim()) continue;
+            const primary = raw.split(',')[0];
+            const nums = (primary.match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !isNaN(n) && n > 0);
+            const fallbackNums = nums.length ? nums : (raw.match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !isNaN(n) && n > 0);
+            if (!fallbackNums.length) continue;
+
+            let val = primary.includes('-') && nums.length >= 2 ? Math.max(...nums) : fallbackNums[0];
+            if (/\bkW\b/i.test(raw)) val *= 1000;
+            else if (/\bkVA\b/i.test(raw)) val *= 1000 * ApplicationSettings.getPowerFactor(item.name);
+            else if (/\bHP\b/i.test(raw)) val *= 746;
+            else if (/\b(?:TR|Ton(?:s)?)\b/i.test(raw)) val *= 1500;
+            if (val > 0) return val;
+        }
+        return null;
     }
 
     private parseCurrent(currentStr?: string): number {

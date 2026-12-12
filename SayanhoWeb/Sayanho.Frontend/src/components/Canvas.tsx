@@ -3,6 +3,7 @@ import { createPortal as reactCreatePortal } from 'react-dom';
 import { Stage, Layer, Line, Group, Text, Rect } from 'react-konva';
 import { useStore } from '../store/useStore';
 import { useLayoutStore } from '../store/useLayoutStore';
+import { useShallow } from 'zustand/react/shallow';
 import { CanvasItem, Connector, Point } from '../types';
 import { ItemComponent } from './ItemComponent';
 import { CreatePortalDialog } from './CreatePortalDialog';
@@ -174,13 +175,53 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         copySelection, pasteSelection, copyConnectorProperties, pasteConnectorProperties,
         rotateItem, flipItemVertically, flipItemHorizontally, updateItemProperties, updateItemTransform,
         copiedItems, copiedConnectorProperties, showCurrentValues, showEarthing,
-        // Portal helpers
         isNetLabelUnique, createPortal, createPairedPortal, getPortalsByNetId, countConnectorsForItem,
-        // Navigation
         setActiveSheet,
-        // Staging items
         removeStagingItem, markStagingItemPlaced, isStagingItemPlaced
-    } = useStore();
+    } = useStore(useShallow(s => ({
+        sheets: s.sheets,
+        activeSheetId: s.activeSheetId,
+        addItem: s.addItem,
+        updateItemPosition: s.updateItemPosition,
+        updateItemSize: s.updateItemSize,
+        updateItemLock: s.updateItemLock,
+        duplicateItem: s.duplicateItem,
+        selectItem: s.selectItem,
+        selectedItemIds: s.selectedItemIds,
+        selectAll: s.selectAll,
+        clearSelection: s.clearSelection,
+        deleteSelected: s.deleteSelected,
+        moveItems: s.moveItems,
+        updateSheet: s.updateSheet,
+        deleteItem: s.deleteItem,
+        addConnector: s.addConnector,
+        selectedConnectorIndices: s.selectedConnectorIndices,
+        selectConnector: s.selectConnector,
+        setEditMode: s.setEditMode,
+        takeSnapshot: s.takeSnapshot,
+        copySelection: s.copySelection,
+        pasteSelection: s.pasteSelection,
+        copyConnectorProperties: s.copyConnectorProperties,
+        pasteConnectorProperties: s.pasteConnectorProperties,
+        rotateItem: s.rotateItem,
+        flipItemVertically: s.flipItemVertically,
+        flipItemHorizontally: s.flipItemHorizontally,
+        updateItemProperties: s.updateItemProperties,
+        updateItemTransform: s.updateItemTransform,
+        copiedItems: s.copiedItems,
+        copiedConnectorProperties: s.copiedConnectorProperties,
+        showCurrentValues: s.showCurrentValues,
+        showEarthing: s.showEarthing,
+        isNetLabelUnique: s.isNetLabelUnique,
+        createPortal: s.createPortal,
+        createPairedPortal: s.createPairedPortal,
+        getPortalsByNetId: s.getPortalsByNetId,
+        countConnectorsForItem: s.countConnectorsForItem,
+        setActiveSheet: s.setActiveSheet,
+        removeStagingItem: s.removeStagingItem,
+        markStagingItemPlaced: s.markStagingItemPlaced,
+        isStagingItemPlaced: s.isStagingItemPlaced
+    })));
     const currentSheet = sheets.find(s => s.sheetId === activeSheetId);
     const { colors, theme } = useTheme();
     const stageRef = useRef<any>(null);
@@ -545,7 +586,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
     };
 
     // Register the snapshot callback with the store
-    const { registerCanvasSnapshotCallback } = useStore();
+    const registerCanvasSnapshotCallback = useStore(s => s.registerCanvasSnapshotCallback);
     useEffect(() => {
         registerCanvasSnapshotCallback(async () => {
             const url = await getCanvasDataURL();
@@ -752,7 +793,7 @@ export const Canvas = forwardRef<CanvasRef, CanvasProps>((props, ref) => {
         }
 
         // Initialize Distribution Boards and Switches
-        if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System"].includes(newItem.name)) {
+        if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System", "Earth Busbar"].includes(newItem.name)) {
             if (!newItem.properties[0]) newItem.properties[0] = {};
             if (["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
                 let wayVal = newItem.properties[0]["Way"];

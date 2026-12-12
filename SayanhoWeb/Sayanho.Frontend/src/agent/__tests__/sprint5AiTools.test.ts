@@ -167,9 +167,9 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         expect(analysis.perPhase.R.power).toBeCloseTo(36 + 11000 / 3, 1);
         expect(analysis.perPhase.Y.power).toBeCloseTo(85 + 11000 / 3, 1);
         expect(analysis.perPhase.B.power).toBeCloseTo(11000 / 3, 1);
-        // Total current includes 36/230 + 85/230 + 11000/(sqrt(3)*415) ≈ 15.83 A (not 27+ A)
-        expect(analysis.totalCurrent).toBeLessThan(18);
-        expect(analysis.totalCurrent).toBeGreaterThan(14);
+        // With IS 732 PF (LED=0.90, Fan=0.85, Lift=0.85): 36/(230*0.90) + 85/(230*0.85) + 11000/(sqrt(3)*415*0.85) = 18.61 A
+        expect(analysis.totalCurrent).toBeCloseTo(18.61, 1);
+        expect(analysis.perPhase.B.current).toBeCloseTo(11000 / (Math.sqrt(3) * 415 * 0.85), 1);
 
         const compact = DiagramContextBuilder.buildCompactContext(sheets, 's1');
         expect(compact).toContain('36 W 2x2 Panel');

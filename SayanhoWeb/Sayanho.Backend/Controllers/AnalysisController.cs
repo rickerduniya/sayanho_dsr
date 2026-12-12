@@ -47,27 +47,35 @@ namespace Sayanho.Backend.Controllers
                     return BadRequest(new { message = "No sheets provided for auto-rating" });
                 }
 
-                // Apply settings if provided
-                if (request.Settings != null)
+                bool hasSettings = request.Settings != null;
+                if (hasSettings)
                 {
-                    ApplicationSettings.SetCurrent(request.Settings);
+                    ApplicationSettings.SetCurrent(request.Settings!);
                 }
 
-                // Create and run auto rating service
-                var autoRatingService = new AutoRatingService(request.Sheets);
-                var result = autoRatingService.ExecuteAutoRating();
-                
-                // Return updated sheets with new ratings and log
-                return Ok(new { 
-                    sheets = result.Sheets, 
-                    log = result.Log, 
-                    success = result.Success,
-                    message = result.Success ? "Auto-rating completed successfully." : "Auto-rating failed validation checks."
-                });
+                try
+                {
+                    var autoRatingService = new AutoRatingService(request.Sheets);
+                    var result = autoRatingService.ExecuteAutoRating();
+
+                    return Ok(new
+                    {
+                        sheets = result.Sheets,
+                        log = result.Log,
+                        success = result.Success,
+                        message = result.Success ? "Auto-rating completed successfully." : "Auto-rating failed validation checks."
+                    });
+                }
+                finally
+                {
+                    if (hasSettings)
+                        ApplicationSettings.SetCurrent(null!);
+                }
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { message = $"Auto-rating error: {ex.Message}", success = false, log = ex.StackTrace });
+                Console.Error.WriteLine($"AutoRate failure: {ex}");
+                return StatusCode(500, new { message = $"Auto-rating error: {ex.Message}", success = false, log = "Internal server error during auto-rating." });
             }
         }
     }

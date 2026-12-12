@@ -415,10 +415,11 @@ namespace Sayanho.Core.Logic
 
                 double maxCurrent = 0;
 
-                // For Busbar Chamber, calculate total outgoing load current
+                // For Busbar Chamber, calculate total outgoing current per phase and take worst-case line current
                 if (item.Name.Contains("Busbar Chamber"))
                 {
-                    var outgoingConnectors = allConnectors.Where(c => c.SourceItem == item).ToList();
+                    double rSum = 0, ySum = 0, bSum = 0, fallbackSum = 0;
+                    var outgoingConnectors = allConnectors.Where(c => c.SourceItem == item && !IsEarthingConnector(c)).ToList();
                     foreach (var connector in outgoingConnectors)
                     {
                         if (connector.CurrentValues != null)
@@ -426,13 +427,32 @@ namespace Sayanho.Core.Logic
                             double rCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("R_Current", "0 A"));
                             double yCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Y_Current", "0 A"));
                             double bCurrent = ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"));
-                            double connectorMaxCurrent = Math.Max(rCurrent, Math.Max(yCurrent, bCurrent));
-                            maxCurrent += connectorMaxCurrent;
+                            rSum += rCurrent;
+                            ySum += yCurrent;
+                            bSum += bCurrent;
+                            if (rCurrent <= 0 && yCurrent <= 0 && bCurrent <= 0)
+                                fallbackSum += ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
                         }
                     }
+                    double outMax = Math.Max(rSum, Math.Max(ySum, bSum));
+                    if (outMax <= 0) outMax = fallbackSum;
+                    double inMax = 0;
+                    foreach (var connector in allConnectors.Where(c => c.TargetItem == item && !IsEarthingConnector(c)))
+                    {
+                        if (connector.CurrentValues != null)
+                        {
+                            double cMax = Math.Max(
+                                ParseCurrent(connector.CurrentValues.GetValueOrDefault("R_Current", "0 A")),
+                                Math.Max(ParseCurrent(connector.CurrentValues.GetValueOrDefault("Y_Current", "0 A")),
+                                         ParseCurrent(connector.CurrentValues.GetValueOrDefault("B_Current", "0 A"))));
+                            if (cMax <= 0) cMax = ParseCurrent(connector.CurrentValues.GetValueOrDefault("Current", "0 A"));
+                            inMax = Math.Max(inMax, cMax);
+                        }
+                    }
+                    maxCurrent = Math.Max(outMax, inMax);
                 }
                 // For distribution boards (VTPN, HTPN, SPN DB), calculate total incoming current
-                if (item.Name.Contains("VTPN") || item.Name.Contains("HTPN") || item.Name.Contains("SPN DB"))
+                else if (item.Name.Contains("VTPN") || item.Name.Contains("HTPN") || item.Name.Contains("SPN DB"))
                 {
                     // Get incoming connectors (where this item is the target)
                     var incomingConnectors = allConnectors.Where(c => c.TargetItem == item).ToList();
@@ -486,24 +506,27 @@ namespace Sayanho.Core.Logic
         /// </summary>
         private void ApplyDownstreamToUpstreamRating()
         {
-            // Process components in order: loads -> switches -> distribution boards -> main switches
+            // Process components in strict downstream-to-upstream order without double-matching Switch items
             var processOrder = new[]
             {
-                new[] { "Load" }, // Loads first (though they don't need rating updates)
-                new[] { "MCB", "MCCB", "Switch" }, // Individual switches
-                new[] { "Busbar Chamber" }, // Busbar Chamber
-                new[] { "SPN DB", "HTPN" }, // Distribution boards
-                new[] { "VTPN", "Cubical Panel", "Rising Mains" }, // Main distribution panels
-                new[] { "Main Switch", "Change Over Switch", "Transformer", "VCB Panel" } // Main switches & substation equipment
+                new[] { "Load" },
+                new[] { "MCB", "MCCB", "RCCB" },
+                new[] { "SPN DB", "HTPN" },
+                new[] { "Busbar Chamber" },
+                new[] { "VTPN", "Cubical Panel", "LT Cubical Panel", "Rising Mains" },
+                new[] { "Main Switch", "Change Over Switch", "Transformer", "VCB Panel" }
             };
 
+            var processedItems = new HashSet<CanvasItem>();
             foreach (var componentGroup in processOrder)
             {
-                var componentsToProcess = allItems.Where(item => 
-                    componentGroup.Any(type => item.Name != null && item.Name.Contains(type))).ToList();
+                var componentsToProcess = allItems.Where(item =>
+                    !processedItems.Contains(item) &&
+                    componentGroup.Any(type => item.Name != null && item.Name.Contains(type, StringComparison.OrdinalIgnoreCase))).ToList();
 
                 foreach (var component in componentsToProcess)
                 {
+                    processedItems.Add(component);
                     SetOptimalRating(component);
                 }
             }
@@ -573,6 +596,18 @@ namespace Sayanho.Core.Logic
                 else if (component.Name.Contains("VCB Panel"))
                 {
                     SetVcbPanelRating(component, minimumRating);
+                }
+                else if (component.Name.Contains("MCCB"))
+                {
+                    SetGenericSwitchgearRating(component, "MCCB", minimumRating);
+                }
+                else if (component.Name.Contains("RCCB"))
+                {
+                    SetGenericSwitchgearRating(component, "RCCB", minimumRating);
+                }
+                else if (component.Name.Contains("Rising Mains"))
+                {
+                    SetGenericSwitchgearRating(component, "Rising Mains", minimumRating);
                 }
 
                 if (component.Name.Contains("Main Switch") || component.Name.Contains("Change Over Switch"))
@@ -881,7 +916,7 @@ namespace Sayanho.Core.Logic
             var outConnectors = allConnectors.Where(c => c.SourceItem == vtpn).ToList();
             foreach (var conn in outConnectors)
             {
-                int idx = GetOutgoingIndexFromPointKey(conn.SourcePointKey, "VTPN"); // VTPN name contains "VTPN"
+                int idx = GetOutgoingIndexFromPointKey(conn.SourcePointKey, vtpn);
                 if (idx + 1 > maxOutIndex) maxOutIndex = idx + 1;
             }
             int requiredWays = maxOutIndex; // e.g., if out12 is used, we need at least 12 ways? 
@@ -913,13 +948,17 @@ namespace Sayanho.Core.Logic
 
                 if (selectedBoard != null)
                 {
-                    // Update VTPN Properties
+                    // Update VTPN enclosure Properties & sync pricing metadata cleanly
                     properties["Current Rating"] = selectedBoard["Current Rating"]; // e.g., "Up to 100A"
                     properties["Way"] = selectedBoard["Way"];
-                    if (selectedBoard.ContainsKey("Rate")) properties["Rate"] = selectedBoard["Rate"];
-                    if (selectedBoard.ContainsKey("Description")) properties["Description"] = selectedBoard["Description"];
-                    if (selectedBoard.ContainsKey("GS")) properties["GS"] = selectedBoard["GS"];
-                    
+                    foreach (var key in selectedBoard.Keys)
+                    {
+                        if (IsPricingMetadataKey(key) || properties.ContainsKey(key))
+                        {
+                            properties[key] = selectedBoard[key];
+                        }
+                    }
+
                     Console.WriteLine($"VTPN Board: Selected {selectedBoard["Current Rating"]} ({selectedBoard["Way"]}) for {minimumRating:F2}A load and {requiredWays} ways.");
                 }
                 else
@@ -934,6 +973,9 @@ namespace Sayanho.Core.Logic
             // Determine VTPN Board Rating (Upper Limit) from the newly set property
             double boardRating = ParseRating(properties.GetValueOrDefault("Current Rating", "0"));
 
+            // Estimate upstream fault level (kA) from feeding transformer if present
+            double estimatedFaultKa = EstimateUpstreamFaultLevelKA(vtpn);
+
             // Set incomer rating (MCCB, brand-neutral CPWD DSR support)
             var mccbOptions = FilterByCompanyBrandNeutral(
                     DatabaseLoader.LoadDefaultPropertiesFromDatabase("MCCB", 2).Properties,
@@ -944,30 +986,35 @@ namespace Sayanho.Core.Logic
             // Filter options based on user requirements:
             // 1. Rating >= 63 A
             // 2. Rating <= Board Rating (if known)
+            // 3. Breaking capacity >= upstream fault level if Breaking Capacity exists
             var validOptions = mccbOptions.Where(option => 
             {
                 double r = ParseRating(option["Current Rating"]?.ToString());
                 bool lowerBound = r >= 63;
                 bool upperBound = boardRating <= 0 || r <= boardRating;
-                return lowerBound && upperBound;
+                double brKa = ParseBreakingCapacityKA(option);
+                bool faultOk = estimatedFaultKa <= 0 || brKa <= 0 || brKa >= estimatedFaultKa;
+                return lowerBound && upperBound && faultOk;
             }).ToList();
 
+            if (!validOptions.Any())
+            {
+                validOptions = mccbOptions.Where(option =>
+                {
+                    double r = ParseRating(option["Current Rating"]?.ToString());
+                    return r >= 63 && (boardRating <= 0 || r <= boardRating);
+                }).ToList();
+            }
+
             // Use the filtered list for selection
-            // If minimumRating is < 63, the filter handles it (we won't pick < 63).
-            // If minimumRating > boardRating, validOptions might be empty.
             var selectedMCCB = SelectOptimalRating(validOptions, minimumRating, "MCCB");
 
             if (selectedMCCB != null)
             {
-                properties["IncomerCurrentRating"] = selectedMCCB["Current Rating"]; // Storing separately if needed or just updating Incomer dict
-                // Ideally Incomer dictionary is what matters for the BOM/report
-                // Update rate from Excel database
-                if (selectedMCCB.ContainsKey("Rate"))
-                {
-                    properties["Rate"] = selectedMCCB["Rate"];
-                }
+                properties["IncomerCurrentRating"] = selectedMCCB["Current Rating"];
+                // Keep board Rate intact in properties["Rate"] and store incomer MCCB rate exclusively in vtpn.Incomer
                 vtpn.Incomer = new Dictionary<string, string>(selectedMCCB);
-                Console.WriteLine($"VTPN Incomer: Selected {selectedMCCB["Current Rating"]} (Required: {minimumRating:F2} A)");
+                Console.WriteLine($"VTPN Incomer: Selected {selectedMCCB["Current Rating"]} (Required: {minimumRating:F2} A, Fault Level ~{estimatedFaultKa:F1} kA)");
             }
             else
             {
@@ -1156,17 +1203,96 @@ namespace Sayanho.Core.Logic
             var selectedSwitch = SelectOptimalRating(switchOptions, minimumRating, deviceType);
 
             if (selectedSwitch != null)
+            {
+                // Update all matching spec and pricing metadata keys from selectedSwitch to properties
+                foreach (var key in selectedSwitch.Keys)
                 {
-                    // Update all matching keys from selectedSwitch to properties
-                    foreach (var key in selectedSwitch.Keys)
+                    if (properties.ContainsKey(key) || IsPricingMetadataKey(key))
                     {
-                        if (properties.ContainsKey(key))
-                        {
                         properties[key] = selectedSwitch[key];
                     }
-                    }
+                }
                 Console.WriteLine($"Change Over Switch: Selected {selectedSwitch["Current Rating"]} (Required: {minimumRating:F2} A)");
             }
+        }
+
+        private void SetGenericSwitchgearRating(CanvasItem component, string scheduleItemName, double minimumRating)
+        {
+            if (component.Properties == null || !component.Properties.Any())
+                return;
+
+            var properties = component.Properties.First();
+            var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase(scheduleItemName, 2).Properties;
+            if (!dbRows.Any()) return;
+
+            var candidates = FilterRowsByMatchingSpecColumns(dbRows, properties, "Current Rating")
+                .Where(r => r.ContainsKey("Current Rating"))
+                .OrderBy(r => ParseRating(r.GetValueOrDefault("Current Rating", "0")))
+                .ToList();
+
+            double faultKa = EstimateUpstreamFaultLevelKA(component);
+            var faultFiltered = candidates.Where(r =>
+            {
+                double br = ParseBreakingCapacityKA(r);
+                return faultKa <= 0 || br <= 0 || br >= faultKa;
+            }).ToList();
+
+            var selected = SelectOptimalRating(faultFiltered.Any() ? faultFiltered : candidates, minimumRating, scheduleItemName);
+            if (selected != null)
+            {
+                foreach (var key in selected.Keys)
+                {
+                    if (key == "Current Rating" || IsPricingMetadataKey(key) || properties.ContainsKey(key))
+                    {
+                        properties[key] = selected[key];
+                    }
+                }
+                Console.WriteLine($"{scheduleItemName}: Selected {selected.GetValueOrDefault("Current Rating", "")} (Required: {minimumRating:F2} A)");
+            }
+        }
+
+        private double EstimateUpstreamFaultLevelKA(CanvasItem item)
+        {
+            var visited = new HashSet<CanvasItem>();
+            var queue = new Queue<CanvasItem>();
+            queue.Enqueue(item);
+            visited.Add(item);
+
+            while (queue.Count > 0)
+            {
+                var curr = queue.Dequeue();
+                if (curr.Name != null && curr.Name.Contains("Transformer", StringComparison.OrdinalIgnoreCase))
+                {
+                    var p = curr.Properties?.FirstOrDefault();
+                    double kva = ParseRating(p?.GetValueOrDefault("Capacity", "250") ?? "250");
+                    if (kva <= 0) kva = 250;
+                    double impedancePct = ParseRating(p?.GetValueOrDefault("Impedance", "4.5") ?? "4.5");
+                    if (impedancePct <= 0) impedancePct = 4.5;
+                    // Fault level I_sc (kA) at 415V secondary = kVA / (sqrt(3) * 0.415 * Z_pu * 1000)
+                    return kva / (1.7320508 * 0.415 * (impedancePct / 100.0) * 1000.0);
+                }
+
+                foreach (var conn in allConnectors.Where(c => c.TargetItem == curr && c.SourceItem != null && !IsEarthingConnector(c)))
+                {
+                    if (visited.Add(conn.SourceItem!))
+                        queue.Enqueue(conn.SourceItem!);
+                }
+            }
+
+            return 0;
+        }
+
+        private static double ParseBreakingCapacityKA(Dictionary<string, string> row)
+        {
+            foreach (var key in new[] { "Breaking Capacity", "Breaking capacity", "Capacity", "Voltage & Rating", "Description" })
+            {
+                if (!row.TryGetValue(key, out var raw) || string.IsNullOrWhiteSpace(raw))
+                    continue;
+                var m = Regex.Match(raw, @"(\d+(?:\.\d+)?)\s*kA", RegexOptions.IgnoreCase);
+                if (m.Success && double.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double ka))
+                    return ka;
+            }
+            return 0;
         }
 
         /// <summary>
@@ -1194,7 +1320,7 @@ namespace Sayanho.Core.Logic
             foreach (var connector in outgoingConnectors)
             {
                 // Determine the outgoing position index based on the SourcePointKey
-                int outgoingIndex = GetOutgoingIndexFromPointKey(connector.SourcePointKey, component.Name);
+                int outgoingIndex = GetOutgoingIndexFromPointKey(connector.SourcePointKey, component);
                 
                 Console.WriteLine($"Debug: Connector {connector.SourcePointKey} -> Index {outgoingIndex}");
                 
@@ -1259,7 +1385,7 @@ namespace Sayanho.Core.Logic
             {
                 "VTPN", "HTPN", "SPN DB", "Busbar Chamber", "Main Switch", "Change Over Switch",
                 "Cubical Panel", "LT Cubical Panel", "Rising Mains", "Transformer", "VCB Panel",
-                "MCCB", "RCCB", "Lighting Controls"
+                "MCCB", "RCCB"
             };
             return electricalComponents.Any(type => item.Name.Contains(type, StringComparison.OrdinalIgnoreCase));
         }
@@ -1472,11 +1598,13 @@ namespace Sayanho.Core.Logic
                 return;
             }
 
-            // Update only rating-dependent fields, keeping other configuration keys intact
+            // Update rating and pricing metadata fields, keeping other configuration keys intact
             if (selected.ContainsKey("Current Rating")) properties["Current Rating"] = selected["Current Rating"];
-            if (selected.ContainsKey("Rate")) properties["Rate"] = selected["Rate"];
-            if (selected.ContainsKey("Description")) properties["Description"] = selected["Description"];
-            if (selected.ContainsKey("GS")) properties["GS"] = selected["GS"];
+            foreach (var key in selected.Keys)
+            {
+                if (IsPricingMetadataKey(key))
+                    properties[key] = selected[key];
+            }
 
             Console.WriteLine($"Busbar Chamber: Selected {properties.GetValueOrDefault("Current Rating", "") } for required {minimumRating:F2} A");
         }
@@ -1567,34 +1695,40 @@ namespace Sayanho.Core.Logic
         /// <summary>
         /// Get the outgoing index from the connection point key
         /// </summary>
-        private int GetOutgoingIndexFromPointKey(string pointKey, string componentName)
+        private int GetOutgoingIndexFromPointKey(string pointKey, CanvasItem? component)
         {
-            if (string.IsNullOrEmpty(pointKey))
+            if (string.IsNullOrEmpty(pointKey) || component == null)
                 return -1;
 
-            if (componentName.Contains("HTPN"))
+            string componentName = component.Name ?? "";
+            if (componentName.Contains("HTPN", StringComparison.OrdinalIgnoreCase))
             {
                 // HTPN format: "out{i}_{phase}" where phase is "Red Phase", "Yellow Phase", "Blue Phase"
-                var match = Regex.Match(pointKey, @"out(\d+)_(.+)\s+Phase");
+                var match = Regex.Match(pointKey, @"out(\d+)_(.+)\s+Phase", RegexOptions.IgnoreCase);
                 if (match.Success)
                 {
                     int number = int.Parse(match.Groups[1].Value);
-                    string phase = match.Groups[2].Value;
-                    
-                    // Calculate the index based on phase and number
+                    string phase = match.Groups[2].Value.Trim();
+
+                    // Calculate phase offset dynamically from board Way rating (e.g. "4 way", "6 way", "8 way", "12 way")
                     int phaseOffset = 0;
-                    if (phase == "Yellow") phaseOffset = 1;
-                    else if (phase == "Blue") phaseOffset = 2;
-                    
-                    int outgoingsPerPhase = 4; // This might need to be dynamic
-                    
+                    if (phase.StartsWith("Yellow", StringComparison.OrdinalIgnoreCase)) phaseOffset = 1;
+                    else if (phase.StartsWith("Blue", StringComparison.OrdinalIgnoreCase)) phaseOffset = 2;
+
+                    int outgoingsPerPhase = ParseWays(component.Properties?.FirstOrDefault()?.GetValueOrDefault("Way", "") ?? "");
+                    if (outgoingsPerPhase <= 0 && component.Outgoing != null && component.Outgoing.Count >= 3)
+                        outgoingsPerPhase = Math.Max(1, component.Outgoing.Count / 3);
+                    if (outgoingsPerPhase <= 0)
+                        outgoingsPerPhase = 4;
+
                     return (phaseOffset * outgoingsPerPhase) + (number - 1);
                 }
             }
-            else if (componentName.Contains("VTPN") || componentName.Contains("SPN DB"))
+            else if (componentName.Contains("VTPN", StringComparison.OrdinalIgnoreCase) ||
+                     componentName.Contains("SPN DB", StringComparison.OrdinalIgnoreCase))
             {
                 // VTPN/SPN DB format: "out{i}"
-                var match = Regex.Match(pointKey, @"out(\d+)");
+                var match = Regex.Match(pointKey, @"out(\d+)", RegexOptions.IgnoreCase);
                 if (match.Success)
                 {
                     return int.Parse(match.Groups[1].Value) - 1; // Convert to 0-based index
@@ -1613,17 +1747,17 @@ namespace Sayanho.Core.Logic
                 return "Unknown";
 
             // For HTPN: "out1_Red Phase" -> "R1"
-            var htpnMatch = Regex.Match(pointKey, @"out(\d+)_(.+)\s+Phase");
+            var htpnMatch = Regex.Match(pointKey, @"out(\d+)_(.+)\s+Phase", RegexOptions.IgnoreCase);
             if (htpnMatch.Success)
             {
                 int number = int.Parse(htpnMatch.Groups[1].Value);
-                string phase = htpnMatch.Groups[2].Value;
-                string phaseShort = phase.Substring(0, 1); // R, Y, B
+                string phase = htpnMatch.Groups[2].Value.Trim();
+                string phaseShort = phase.Substring(0, 1).ToUpperInvariant(); // R, Y, B
                 return $"{phaseShort}{number}";
             }
 
             // For VTPN/SPN DB: "out1" -> "Outgoing 1"
-            var vtpnMatch = Regex.Match(pointKey, @"out(\d+)");
+            var vtpnMatch = Regex.Match(pointKey, @"out(\d+)", RegexOptions.IgnoreCase);
             if (vtpnMatch.Success)
             {
                 return $"Outgoing {vtpnMatch.Groups[1].Value}";
@@ -1815,8 +1949,8 @@ namespace Sayanho.Core.Logic
                 var props = target.Properties?.FirstOrDefault();
                 if (props != null && !string.IsNullOrEmpty(connector.TargetPointKey))
                 {
-                    // Extract number from "inX" (e.g. in1, in2)
-                    var match = Regex.Match(connector.TargetPointKey, @"in(\d+)");
+                    // Extract number from "inX" (e.g. in1, in2, case-insensitive)
+                    var match = Regex.Match(connector.TargetPointKey, @"in(\d+)", RegexOptions.IgnoreCase);
                     if (match.Success)
                     {
                         string index = match.Groups[1].Value;
@@ -1903,8 +2037,10 @@ namespace Sayanho.Core.Logic
             }
 
             string warningMsg = result.isOverflow ? " [WARNING: Using maximum available size]" : "";
+            double connPf = ApplicationSettings.GetPowerFactor(connector.TargetItem?.Name);
+            bool connIsThreePhase = coreCategory.Contains("3") || coreCategory.Contains("4") || coreCategory.Contains("Multi");
             string voltageDropMsg = ApplicationSettings.Instance.VoltageDropEnabled && connector.Length > 0 
-                ? $" [VDrop: {VoltageDropCalculator.CalculateCableVoltageDrop(conductor, coreCategory, result.size, maxCurrent, connector.Length):F3}V]" 
+                ? $" [VDrop: {VoltageDropCalculator.CalculateCableVoltageDrop(conductor, result.size, maxCurrent, connector.Length, connIsThreePhase, connPf):F3}V]" 
                 : "";
             Console.WriteLine($"Cable {GetConnectorName(connector)}: Selected {result.size} sq.mm (Required: {requiredCurrent:F1} A, Rated: {result.ratedCurrent} A){voltageDropMsg}{warningMsg}");
             return true;
@@ -2059,22 +2195,57 @@ namespace Sayanho.Core.Logic
             return "Twin Core";
         }
 
+        private readonly Dictionary<string, Dictionary<string, Dictionary<string, SortedDictionary<double, int>>>> _cableTablesByMethod =
+            new Dictionary<string, Dictionary<string, Dictionary<string, SortedDictionary<double, int>>>>(StringComparer.OrdinalIgnoreCase);
+
+        private Dictionary<string, Dictionary<string, SortedDictionary<double, int>>> GetCableTableForLayingMethod(string? layingRaw)
+        {
+            string method = "In Air";
+            if (!string.IsNullOrWhiteSpace(layingRaw))
+            {
+                if (layingRaw.Contains("Ground", StringComparison.OrdinalIgnoreCase) ||
+                    layingRaw.Contains("Buried", StringComparison.OrdinalIgnoreCase) ||
+                    layingRaw.Contains("Trench", StringComparison.OrdinalIgnoreCase))
+                    method = "Ground";
+                else if (layingRaw.Contains("Duct", StringComparison.OrdinalIgnoreCase) ||
+                         layingRaw.Contains("Pipe", StringComparison.OrdinalIgnoreCase))
+                    method = "Duct";
+            }
+
+            if (string.Equals(method, "In Air", StringComparison.OrdinalIgnoreCase))
+                return cableCapacityTables;
+
+            if (!_cableTablesByMethod.TryGetValue(method, out var table))
+            {
+                table = DatabaseLoader.LoadCableCapacityTables(method);
+                if (table.Count == 0) table = cableCapacityTables;
+                _cableTablesByMethod[method] = table;
+            }
+            return table;
+        }
+
         /// <summary>
-        /// Find minimum cable size that meets the required current
+        /// Find minimum cable size that meets the required current considering laying method and IS 3961 derating factor.
         /// </summary>
         private (double size, int ratedCurrent, bool isOverflow) FindMinimumCableSize(
             string conductor, 
             string coreCategory, 
-            double requiredCurrent)
+            double requiredCurrent,
+            string? layingMethod = null,
+            int groupedCircuits = 1)
         {
+            var tables = GetCableTableForLayingMethod(layingMethod);
+            if (!tables.ContainsKey(conductor))
+                tables = cableCapacityTables;
+
             // Check if conductor exists in tables
-            if (!cableCapacityTables.ContainsKey(conductor))
+            if (!tables.ContainsKey(conductor))
             {
                 Console.WriteLine($"Warning: Conductor type '{conductor}' not found in capacity tables");
                 return (0, 0, false);
             }
 
-            var conductorTable = cableCapacityTables[conductor];
+            var conductorTable = tables[conductor];
 
             // Check if core category exists
             if (!conductorTable.ContainsKey(coreCategory))
@@ -2091,18 +2262,24 @@ namespace Sayanho.Core.Logic
                 return (0, 0, false);
             }
 
-            // Find the smallest size that meets or exceeds the required current
+            bool laidInGround = !string.IsNullOrWhiteSpace(layingMethod) &&
+                (layingMethod.Contains("Ground", StringComparison.OrdinalIgnoreCase) ||
+                 layingMethod.Contains("Buried", StringComparison.OrdinalIgnoreCase));
+
+            // Find the smallest size whose derated ampacity meets or exceeds the required current
             foreach (var entry in sizeTable)
             {
-                if (entry.Value >= requiredCurrent)
+                double derated = NetworkAnalyzer.ApplyDeratingFactor(entry.Value, 40.0, groupedCircuits, laidInGround);
+                if (derated >= requiredCurrent)
                 {
-                    return (entry.Key, entry.Value, false);
+                    return (entry.Key, (int)Math.Round(derated), false);
                 }
             }
 
             // If no size is sufficient, return the largest available (overflow condition)
             var largest = sizeTable.Last();
-            return (largest.Key, largest.Value, true);
+            double largestDerated = NetworkAnalyzer.ApplyDeratingFactor(largest.Value, 40.0, groupedCircuits, laidInGround);
+            return (largest.Key, (int)Math.Round(largestDerated), true);
         }
 
         /// <summary>
@@ -2115,21 +2292,30 @@ namespace Sayanho.Core.Logic
             Connector connector,
             double actualCurrent)
         {
-            // First find minimum size based on current capacity
-            var result = FindMinimumCableSize(conductor, coreCategory, requiredCurrent);
+            string laying = string.Join(" ",
+                connector.Laying != null && connector.Laying.Count > 0 ? string.Join(" ", connector.Laying.Values) : "",
+                connector.Properties?.GetValueOrDefault("Laying", "") ?? "").Trim();
+
+            // First find minimum size based on derated current capacity
+            var result = FindMinimumCableSize(conductor, coreCategory, requiredCurrent, laying);
             
             if (result.size <= 0) return result;
 
             // If voltage drop is disabled or length is 0, return the current capacity result
-            if (!ApplicationSettings.Instance.VoltageDropEnabled || connector.Length <= 0)
+            double length = GetConnectorLength(connector);
+            if (!ApplicationSettings.Instance.VoltageDropEnabled || length <= 0)
             {
                 return result;
             }
 
             double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector.TargetItem);
+            bool isThreePhase = coreCategory.Contains("3-4") || coreCategory.Contains("Multi") ||
+                string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase);
+            double supplyV = isThreePhase ? 415.0 : 230.0;
+            double pf = ApplicationSettings.GetPowerFactor(connector.TargetItem?.Name);
 
-            // Check voltage drop compliance (3% lighting vs 5% power, 415V if 3-phase core)
-            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, allowedPercent, coreCategory.Contains("3-4") ? 415.0 : 230.0, false, coreCategory))
+            // Check voltage drop compliance (3% lighting vs 5% power, with load power factor)
+            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, length, isThreePhase, allowedPercent, supplyV, false, pf))
             {
                 return result;
             }
@@ -2140,26 +2326,31 @@ namespace Sayanho.Core.Logic
                 return result;
             }
 
-            var sizeTable = cableCapacityTables[conductor][coreCategory];
+            var tables = GetCableTableForLayingMethod(laying);
+            var sizeTable = (tables.ContainsKey(conductor) && tables[conductor].ContainsKey(coreCategory))
+                ? tables[conductor][coreCategory]
+                : cableCapacityTables[conductor][coreCategory];
+            bool laidInGround = laying.Contains("Ground", StringComparison.OrdinalIgnoreCase) || laying.Contains("Buried", StringComparison.OrdinalIgnoreCase);
             
             // Start checking from the next size up
             foreach (var entry in sizeTable)
             {
                 if (entry.Key > result.size)
                 {
-                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, entry.Key, actualCurrent, connector.Length, allowedPercent, coreCategory.Contains("3-4") ? 415.0 : 230.0, false, coreCategory))
+                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, entry.Key, actualCurrent, length, isThreePhase, allowedPercent, supplyV, false, pf))
                     {
+                        double derated = NetworkAnalyzer.ApplyDeratingFactor(entry.Value, 40.0, 1, laidInGround);
                         Console.WriteLine($"Cable {GetConnectorName(connector)}: Upsized from {result.size} to {entry.Key} sq.mm for voltage drop compliance");
-                        return (entry.Key, entry.Value, false);
+                        return (entry.Key, (int)Math.Round(derated), false);
                     }
                 }
             }
 
             // If we reach here, even the largest cable doesn't meet voltage drop requirements
-            // Return the largest available with overflow flag
             var largest = sizeTable.Last();
+            double largestDerated = NetworkAnalyzer.ApplyDeratingFactor(largest.Value, 40.0, 1, laidInGround);
             Console.WriteLine($"Cable {GetConnectorName(connector)}: Largest size {largest.Key} sq.mm still fails voltage drop check");
-            return (largest.Key, largest.Value, true);
+            return (largest.Key, (int)Math.Round(largestDerated), true);
         }
 
         /// <summary>
@@ -2318,9 +2509,11 @@ namespace Sayanho.Core.Logic
             bool isThreePhaseWire = systemInfo.wireCount >= 5 ||
                 string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase);
             double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector.TargetItem);
+            double pf = ApplicationSettings.GetPowerFactor(connector.TargetItem?.Name);
+            double wireLength = GetConnectorLength(connector);
 
             // Check voltage drop compliance with IS 732 lighting (3%) / power (5%) & 3-phase support
-            if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, connector.Length, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true))
+            if (wireLength <= 0 || VoltageDropCalculator.CheckVoltageDropCompliance(conductor, result.size, actualCurrent, wireLength, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true, powerFactor: pf))
             {
                 return result;
             }
@@ -2336,22 +2529,24 @@ namespace Sayanho.Core.Logic
             {
                 if (size > result.size)
                 {
-                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, size, actualCurrent, connector.Length, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true))
+                    if (VoltageDropCalculator.CheckVoltageDropCompliance(conductor, size, actualCurrent, wireLength, isThreePhase: isThreePhaseWire, maxAllowedVoltageDropPercent: allowedPercent, isWire: true, powerFactor: pf))
                     {
+                        double derated = NetworkAnalyzer.ApplyDeratingFactor(wireCapacityTable[size], 40.0, 1, false);
                         Console.WriteLine($"Wire {GetConnectorName(connector)}: Upsized from {result.size} to {size} sq.mm for voltage drop compliance");
-                        return (size, wireCapacityTable[size], false);
+                        return (size, (int)Math.Round(derated), false);
                     }
                 }
             }
 
             // If we reach here, even the largest wire doesn't meet voltage drop requirements
             var largestSize = availableSizes.Last();
+            double largestDeratedWire = NetworkAnalyzer.ApplyDeratingFactor(wireCapacityTable[largestSize], 40.0, 1, false);
             Console.WriteLine($"Wire {GetConnectorName(connector)}: Largest size {largestSize} sq.mm still fails voltage drop check");
-            return (largestSize, wireCapacityTable[largestSize], true);
+            return (largestSize, (int)Math.Round(largestDeratedWire), true);
         }
 
         /// <summary>
-        /// Find minimum wire size that meets the required current
+        /// Find minimum wire size that meets the required current (with IS 3961 conduit derating applied).
         /// </summary>
         private (double size, int ratedCurrent, bool isOverflow) FindMinimumWireSize(double requiredCurrent)
         {
@@ -2361,18 +2556,20 @@ namespace Sayanho.Core.Logic
                 return (0, 0, false);
             }
 
-            // Find the smallest size that meets or exceeds the required current
+            // Find the smallest size whose derated ampacity meets or exceeds the required current
             foreach (var entry in wireCapacityTable.OrderBy(k => k.Key))
             {
-                if (entry.Value >= requiredCurrent)
+                double derated = NetworkAnalyzer.ApplyDeratingFactor(entry.Value, 40.0, 1, false);
+                if (derated >= requiredCurrent)
                 {
-                    return (entry.Key, entry.Value, false);
+                    return (entry.Key, (int)Math.Round(derated), false);
                 }
             }
 
             // If no size is sufficient, return the largest available (overflow condition)
             var largest = wireCapacityTable.OrderBy(k => k.Key).Last();
-            return (largest.Key, largest.Value, true);
+            double largestDerated = NetworkAnalyzer.ApplyDeratingFactor(largest.Value, 40.0, 1, false);
+            return (largest.Key, (int)Math.Round(largestDerated), true);
         }
 
         /// <summary>
@@ -2476,74 +2673,57 @@ namespace Sayanho.Core.Logic
         // Storage for paths and cumulative VD info per connector
         private Dictionary<CanvasItem, List<VoltageDropPath>> loadPaths = new Dictionary<CanvasItem, List<VoltageDropPath>>();
         private Dictionary<Connector, double> connectorUpstreamVD = new Dictionary<Connector, double>();
+        private Dictionary<Connector, double> connectorUpstreamVDPercent = new Dictionary<Connector, double>();
 
         /// <summary>
-        /// Discover all paths from Source items to Load items (items with Power property)
+        /// Discover all paths from Source/DG/Substation roots to Load items across sheets (including Portals and mixed voltage tiers)
         /// </summary>
         private void DiscoverVoltagePaths()
         {
             Console.WriteLine("\n========== CUMULATIVE VOLTAGE DROP: PATH DISCOVERY ==========");
             loadPaths.Clear();
             connectorUpstreamVD.Clear();
+            connectorUpstreamVDPercent.Clear();
 
-            // Find all Source items (fallback to substation VCB Panel / Transformer roots if no Source)
+            // Find all Source items plus standalone DG Set / substation roots
             var sources = allItems.Where(item => item.Name == "Source").ToList();
             if (!sources.Any())
             {
                 sources = allItems.Where(item =>
-                    (item.Name == "VCB Panel" || item.Name == "Transformer") &&
+                    (item.Name == "VCB Panel" || item.Name == "Transformer" || item.Name == "DG Set") &&
                     !allConnectors.Any(c => c.TargetItem == item)
                 ).ToList();
             }
+            else
+            {
+                sources.AddRange(allItems.Where(item =>
+                    item.Name == "DG Set" &&
+                    !allConnectors.Any(c => c.TargetItem == item)));
+            }
             Console.WriteLine($"Found {sources.Count} Source item(s)");
 
-            // Find all Load items (items with Power property)
-            var loads = allItems.Where(item => 
-                item.Properties != null && 
-                item.Properties.Any() && 
-                item.Properties.First().ContainsKey("Power")).ToList();
-            Console.WriteLine($"Found {loads.Count} Load item(s) with Power property");
-
-            foreach (var load in loads)
-            {
-                Console.WriteLine($"  - {load.Name}: Power = {load.Properties.First().GetValueOrDefault("Power", "?")}");
-            }
+            // Find all Load items using shared load detection (Power, Power / Sweep, Wattage / Spec, Capacity, kW, TR)
+            var loads = allItems.Where(item =>
+                NetworkAnalyzer.IsLoadEquipment(item) && NetworkAnalyzer.TryParseLoadWatts(item, out _)).ToList();
+            Console.WriteLine($"Found {loads.Count} Load item(s)");
 
             // For each source, trace all paths to loads
             foreach (var source in sources)
             {
                 Console.WriteLine($"\n--- Tracing paths from Source: {source.Name} (ID: {source.UniqueID}) ---");
-                
-                // Get supply voltage from Source properties
-                double supplyVoltage = 230.0;
-                if (source.Properties != null && source.Properties.Any())
-                {
-                    var props = source.Properties.First();
-                    if (props.ContainsKey("Voltage"))
-                    {
-                        string voltageStr = props["Voltage"];
-                        if (voltageStr.Contains("415")) supplyVoltage = 415.0;
-                        else if (voltageStr.Contains("440")) supplyVoltage = 440.0;
-                    }
-                    if (props.ContainsKey("Type") && props["Type"].Contains("3-phase"))
-                    {
-                        supplyVoltage = 415.0;
-                    }
-                }
+
+                double supplyVoltage = GetItemOutputNominalVoltage(source, 230.0);
                 Console.WriteLine($"Supply Voltage: {supplyVoltage}V");
 
-                // Find all connectors originating from this source
-                var sourceConnectors = allConnectors.Where(c => c.SourceItem == source).ToList();
+                var sourceConnectors = allConnectors.Where(c => c.SourceItem == source && !IsEarthingConnector(c)).ToList();
                 Console.WriteLine($"Found {sourceConnectors.Count} outgoing connector(s) from Source");
 
                 foreach (var startConnector in sourceConnectors)
                 {
-                    // Trace path from this connector
-                    TracePath(startConnector, source, supplyVoltage, new List<Connector>(), new HashSet<string>());
+                    TracePath(startConnector, source, supplyVoltage, supplyVoltage, new List<Connector>(), new HashSet<string>());
                 }
             }
 
-            // Calculate summary
             int totalPaths = loadPaths.Values.Sum(p => p.Count);
             int compliantPaths = loadPaths.Values.SelectMany(p => p).Count(p => p.IsCompliant);
             Console.WriteLine($"\n========== PATH DISCOVERY COMPLETE ==========");
@@ -2553,8 +2733,83 @@ namespace Sayanho.Core.Logic
             Console.WriteLine("===============================================\n");
         }
 
+        private static double GetItemOutputNominalVoltage(CanvasItem? item, double fallbackVoltage)
+        {
+            if (item == null) return fallbackVoltage;
+            var props = item.Properties?.FirstOrDefault();
+
+            if (item.Name == "Source" && props != null)
+            {
+                string type = props.GetValueOrDefault("Type", "");
+                string volt = props.GetValueOrDefault("Voltage", "");
+                if (volt.Contains("11000") || volt.Contains("11 kV", StringComparison.OrdinalIgnoreCase)) return 11000.0;
+                if (volt.Contains("33000") || volt.Contains("33 kV", StringComparison.OrdinalIgnoreCase)) return 33000.0;
+                if (volt.Contains("440")) return 440.0;
+                if (volt.Contains("415") || type.Contains("3-phase", StringComparison.OrdinalIgnoreCase)) return 415.0;
+                return 230.0;
+            }
+
+            if (item.Name == "VCB Panel") return 11000.0;
+            if (item.Name == "Transformer" || item.Name == "DG Set" ||
+                (item.Name != null && (item.Name.Contains("VTPN") || item.Name.Contains("Cubical Panel") || item.Name.Contains("Rising Mains"))))
+                return 415.0;
+
+            if (item.Name == "HTPN" || (item.Name != null && item.Name.Contains("HTPN")))
+                return 230.0;
+
+            if (item.Name == "SPN DB")
+                return 230.0;
+
+            if (item.Name == "Main Switch" || item.Name == "Change Over Switch")
+            {
+                string volt = props?.GetValueOrDefault("Voltage", "") ?? "";
+                string pole = props?.GetValueOrDefault("Pole", "") ?? "";
+                if (volt.Contains("DP", StringComparison.OrdinalIgnoreCase) || pole.Contains("DP", StringComparison.OrdinalIgnoreCase) || volt.Contains("230"))
+                    return 230.0;
+                if (volt.Contains("415") || volt.Contains("TP", StringComparison.OrdinalIgnoreCase) || pole.Contains("TP", StringComparison.OrdinalIgnoreCase))
+                    return 415.0;
+            }
+
+            return fallbackVoltage;
+        }
+
+        private static double ResolveConnectorNominalVoltage(Connector connector, double currentBranchVoltage)
+        {
+            var src = connector.SourceItem;
+            string phase = connector.CurrentValues?.GetValueOrDefault("Phase", "") ?? "";
+            if (string.Equals(phase, "R", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(phase, "Y", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(phase, "B", StringComparison.OrdinalIgnoreCase))
+            {
+                return 230.0;
+            }
+
+            if (src != null)
+            {
+                if (src.Name == "VCB Panel") return 11000.0;
+                if (src.Name == "Transformer") return 415.0;
+                if (src.Name == "SPN DB" || (src.Name != null && src.Name.Contains("HTPN"))) return 230.0;
+                if (src.Name == "Source" || src.Name == "DG Set") return GetItemOutputNominalVoltage(src, currentBranchVoltage);
+                if (src.Name == "UPS")
+                {
+                    string cfg = src.Properties?.FirstOrDefault()?.GetValueOrDefault("Phase Configuration", "") ?? "";
+                    return cfg.Contains("3-Ph Out", StringComparison.OrdinalIgnoreCase) ? 415.0 : 230.0;
+                }
+                if (src.Name == "Busbar Chamber")
+                {
+                    string bars = src.Properties?.FirstOrDefault()?.GetValueOrDefault("Bars", "4") ?? "4";
+                    if (bars == "2") return 230.0;
+                }
+            }
+
+            if (string.Equals(phase, "ALL", StringComparison.OrdinalIgnoreCase))
+                return currentBranchVoltage >= 3300.0 ? currentBranchVoltage : 415.0;
+
+            return currentBranchVoltage;
+        }
+
         /// <summary>
-        /// Recursively trace paths from a connector to all reachable loads
+        /// Recursively trace paths from a connector to all reachable loads (handles Portals and voltage tier changes).
         /// </summary>
         private static bool IsEarthingConnector(Connector c)
         {
@@ -2567,35 +2822,37 @@ namespace Sayanho.Core.Logic
             return false;
         }
 
-        private void TracePath(Connector connector, CanvasItem source, double supplyVoltage, 
+        private void TracePath(Connector connector, CanvasItem source, double rootVoltage, double currentBranchVoltage,
             List<Connector> currentPath, HashSet<string> visited)
         {
             if (IsEarthingConnector(connector)) return;
-            // Create a key for this connector to detect cycles
-            string connectorKey = $"{connector.SourceItem?.UniqueID}->{connector.TargetItem?.UniqueID}";
+
+            // Include SourcePointKey and TargetPointKey so multi-section Cubical Panels or multi-way links don't collide
+            string connectorKey = $"{connector.SourceItem?.UniqueID}:{connector.SourcePointKey}->{connector.TargetItem?.UniqueID}:{connector.TargetPointKey}";
             if (visited.Contains(connectorKey))
             {
-                return; // Cycle detected
+                return;
             }
             visited.Add(connectorKey);
 
-            // Add this connector to the current path
             var newPath = new List<Connector>(currentPath) { connector };
-
             var targetItem = connector.TargetItem;
             if (targetItem == null)
             {
                 return;
             }
 
-            // Check if target is a load (has Power property)
-            if (targetItem.Properties != null && 
-                targetItem.Properties.Any() && 
-                targetItem.Properties.First().ContainsKey("Power"))
+            double nextBranchVoltage = targetItem.Name switch
             {
-                // We found a complete path to a load!
-                var vdPath = CreateVoltageDropPath(source, targetItem, newPath, supplyVoltage);
-                
+                "Transformer" => 415.0,
+                "HTPN" or "SPN DB" => 230.0,
+                "DG Set" => 415.0,
+                _ => ResolveConnectorNominalVoltage(connector, currentBranchVoltage)
+            };
+
+            if (NetworkAnalyzer.IsLoadEquipment(targetItem) && NetworkAnalyzer.TryParseLoadWatts(targetItem, out _))
+            {
+                var vdPath = CreateVoltageDropPath(source, targetItem, newPath, rootVoltage);
                 if (!loadPaths.ContainsKey(targetItem))
                 {
                     loadPaths[targetItem] = new List<VoltageDropPath>();
@@ -2603,24 +2860,45 @@ namespace Sayanho.Core.Logic
                 loadPaths[targetItem].Add(vdPath);
 
                 Console.WriteLine($"  PATH FOUND: {source.Name} -> {targetItem.Name}");
-                Console.WriteLine($"    Connectors: {newPath.Count}");
-                Console.WriteLine($"    Total Length: {vdPath.TotalLengthMeters:F2} m");
-                Console.WriteLine($"    Cumulative VD: {vdPath.CumulativeVoltageDrop:F3} V ({vdPath.CumulativeVoltageDropPercent:F2}%)");
-                Console.WriteLine($"    Compliant: {vdPath.IsCompliant}");
+                Console.WriteLine($"    Connectors: {newPath.Count}, Length: {vdPath.TotalLengthMeters:F2}m, Cumulative VD%: {vdPath.CumulativeVoltageDropPercent:F2}% ({vdPath.CumulativeVoltageDrop:F3}V), Compliant: {vdPath.IsCompliant}");
             }
 
-            // Continue tracing through outgoing power connectors from target item
+            // Bridge across paired Portal nodes seamlessly for multi-sheet paths
+            if (targetItem.Name == "Portal")
+            {
+                string netId = targetItem.Properties?.FirstOrDefault()?.GetValueOrDefault("NetId", "")?.Trim() ?? "";
+                if (!string.IsNullOrEmpty(netId))
+                {
+                    var sameNet = allItems.Where(i =>
+                        i.Name == "Portal" &&
+                        i.UniqueID != targetItem.UniqueID &&
+                        string.Equals(i.Properties?.FirstOrDefault()?.GetValueOrDefault("NetId", "")?.Trim(), netId, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (sameNet.Count == 1)
+                    {
+                        var counterpart = sameNet[0];
+                        var portalOutgoing = allConnectors.Where(c => c.SourceItem == counterpart && !IsEarthingConnector(c)).ToList();
+                        foreach (var outC in portalOutgoing)
+                        {
+                            TracePath(outC, source, rootVoltage, nextBranchVoltage, newPath, new HashSet<string>(visited));
+                        }
+                        return;
+                    }
+                }
+            }
+
             var outgoingConnectors = allConnectors.Where(c => c.SourceItem == targetItem && !IsEarthingConnector(c)).ToList();
             foreach (var outConnector in outgoingConnectors)
             {
-                TracePath(outConnector, source, supplyVoltage, newPath, new HashSet<string>(visited));
+                TracePath(outConnector, source, rootVoltage, nextBranchVoltage, newPath, new HashSet<string>(visited));
             }
         }
 
         /// <summary>
-        /// Create a VoltageDropPath object with calculated cumulative voltage drop
+        /// Create a VoltageDropPath object with per-segment mixed-voltage percentage accumulation (11kV / 415V / 230V)
         /// </summary>
-        private VoltageDropPath CreateVoltageDropPath(CanvasItem source, CanvasItem load, 
+        private VoltageDropPath CreateVoltageDropPath(CanvasItem source, CanvasItem load,
             List<Connector> connectors, double supplyVoltage)
         {
             var path = new VoltageDropPath
@@ -2631,29 +2909,42 @@ namespace Sayanho.Core.Logic
                 SupplyVoltage = supplyVoltage
             };
 
-            double cumulativeVD = 0;
+            double cumulativeVDVolts = 0;
+            double cumulativeVDPercent = 0;
             double totalLength = 0;
+            double branchVoltage = supplyVoltage;
 
             foreach (var connector in connectors)
             {
                 double connectorLength = GetConnectorLength(connector);
                 totalLength += connectorLength;
 
-                // Calculate voltage drop for this segment
-                double segmentVD = CalculateConnectorVoltageDrop(connector);
-                cumulativeVD += segmentVD;
+                double segmentNominalVoltage = ResolveConnectorNominalVoltage(connector, branchVoltage);
+                if (segmentNominalVoltage <= 0) segmentNominalVoltage = supplyVoltage > 0 ? supplyVoltage : 230.0;
 
-                // Store upstream VD for this connector (VD from source to this connector's start)
+                double segmentVD = CalculateConnectorVoltageDrop(connector);
+                double segmentPercent = (segmentVD / segmentNominalVoltage) * 100.0;
+
                 if (!connectorUpstreamVD.ContainsKey(connector))
                 {
-                    // Upstream VD is cumulative VD BEFORE this segment
-                    connectorUpstreamVD[connector] = cumulativeVD - segmentVD;
+                    connectorUpstreamVD[connector] = cumulativeVDVolts;
+                    connectorUpstreamVDPercent[connector] = cumulativeVDPercent;
                 }
+
+                cumulativeVDVolts += segmentVD;
+                cumulativeVDPercent += segmentPercent;
+
+                if (connector.TargetItem?.Name == "Transformer")
+                    branchVoltage = 415.0;
+                else if (connector.TargetItem?.Name is "SPN DB" or "HTPN")
+                    branchVoltage = 230.0;
+                else
+                    branchVoltage = segmentNominalVoltage;
             }
 
             path.TotalLengthMeters = totalLength;
-            path.CumulativeVoltageDrop = cumulativeVD;
-            path.CumulativeVoltageDropPercent = (cumulativeVD / supplyVoltage) * 100;
+            path.CumulativeVoltageDrop = cumulativeVDVolts;
+            path.CumulativeVoltageDropPercent = cumulativeVDPercent;
             double allowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(load);
             path.IsCompliant = path.CumulativeVoltageDropPercent <= allowedPercent;
 
@@ -2678,9 +2969,9 @@ namespace Sayanho.Core.Logic
             if (connector.Properties != null && connector.Properties.ContainsKey("Length"))
             {
                 string lengthStr = connector.Properties["Length"];
-                // Handle cases like "10", "10.5", "10 m", "10m"
-                lengthStr = new string(lengthStr.Where(c => char.IsDigit(c) || c == '.').ToArray());
-                if (double.TryParse(lengthStr, out double length) && length > 0)
+                // Handle cases like "10", "10.5", "10 m", "10 m."
+                var lenMatch = System.Text.RegularExpressions.Regex.Match(lengthStr ?? "", @"(\d+(?:\.\d+)?)");
+                if (lenMatch.Success && double.TryParse(lenMatch.Groups[1].Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double length) && length > 0)
                 {
                     return length;
                 }
@@ -2746,7 +3037,8 @@ namespace Sayanho.Core.Logic
                     return 0;
                 }
 
-                // Calculate voltage drop using the corrected length
+                // Calculate voltage drop using the corrected length, phase, and load power factor
+                double pf = ApplicationSettings.GetPowerFactor(connector.TargetItem?.Name);
                 double voltageDrop = 0;
                 if (isWire)
                 {
@@ -2755,12 +3047,14 @@ namespace Sayanho.Core.Logic
                         isThreePhaseWire = ParseWireSystem(cs).wireCount >= 5;
                     if (string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase))
                         isThreePhaseWire = true;
-                    voltageDrop = VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, length, isThreePhaseWire);
+                    voltageDrop = VoltageDropCalculator.CalculateWireVoltageDrop(conductor, size, current, length, isThreePhaseWire, pf);
                 }
                 else
                 {
                     string coreCategory = connector.Properties.ContainsKey("Core") ? connector.Properties["Core"] : "Twin Core";
-                    voltageDrop = VoltageDropCalculator.CalculateCableVoltageDrop(conductor, coreCategory, size, current, length);
+                    bool isThreePhaseCable = string.Equals(connector.CurrentValues?.GetValueOrDefault("Phase", ""), "ALL", StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrWhiteSpace(coreCategory) && (coreCategory.Contains("3") || coreCategory.Contains("4") || coreCategory.Contains("Multi")));
+                    voltageDrop = VoltageDropCalculator.CalculateCableVoltageDrop(conductor, size, current, length, isThreePhaseCable, pf);
                 }
 
                 return voltageDrop;
@@ -2790,11 +3084,12 @@ namespace Sayanho.Core.Logic
         public double GetRemainingVDBudget(Connector connector, double supplyVoltage)
         {
             double maxAllowedPercent = VoltageDropCalculator.GetAllowedVoltageDropPercentage(connector?.TargetItem);
-            double maxAllowedVD = supplyVoltage * (maxAllowedPercent / 100.0);
-            double upstreamVD = GetUpstreamVoltageDrop(connector);
-            double remainingBudget = maxAllowedVD - upstreamVD;
-            
-            return Math.Max(0, remainingBudget);
+            double upstreamPercent = (connector != null && connectorUpstreamVDPercent.TryGetValue(connector, out double pct))
+                ? pct
+                : (supplyVoltage > 0 ? (GetUpstreamVoltageDrop(connector) / supplyVoltage) * 100.0 : 0.0);
+            double remainingPercent = Math.Max(0, maxAllowedPercent - upstreamPercent);
+            double segmentV = connector != null ? ResolveConnectorNominalVoltage(connector, supplyVoltage) : supplyVoltage;
+            return segmentV * (remainingPercent / 100.0);
         }
 
         /// <summary>
@@ -2833,11 +3128,18 @@ namespace Sayanho.Core.Logic
                     Console.WriteLine($"  ┌─────────────────────────────────────────────────────────────");
 
                     double cumulativeVD = 0;
+                    double cumulativeVDPercent = 0;
+                    double branchV = path.SupplyVoltage;
                     for (int i = 0; i < path.Connectors.Count; i++)
                     {
                         var conn = path.Connectors[i];
+                        double segV = ResolveConnectorNominalVoltage(conn, branchV);
                         double segmentVD = CalculateConnectorVoltageDrop(conn);
                         cumulativeVD += segmentVD;
+                        cumulativeVDPercent += segV > 0 ? (segmentVD / segV * 100.0) : 0.0;
+                        if (conn.TargetItem?.Name == "Transformer") branchV = 415.0;
+                        else if (conn.TargetItem?.Name is "SPN DB" or "HTPN") branchV = 230.0;
+                        else branchV = segV;
 
                         string connName = GetConnectorName(conn);
                         string size = "";
@@ -2856,8 +3158,8 @@ namespace Sayanho.Core.Logic
                         }
 
                         Console.WriteLine($"  │ {i + 1}. {connName}");
-                        Console.WriteLine($"  │    Size: {size}, Length: {GetConnectorLength(conn):F2}m, Current: {current:F2}A");
-                        Console.WriteLine($"  │    Segment VD: {segmentVD:F3}V, Cumulative VD: {cumulativeVD:F3}V ({(cumulativeVD / path.SupplyVoltage * 100):F2}%)");
+                        Console.WriteLine($"  │    Size: {size}, Length: {GetConnectorLength(conn):F2}m, Current: {current:F2}A, V_nom: {segV:F0}V");
+                        Console.WriteLine($"  │    Segment VD: {segmentVD:F3}V, Cumulative VD: {cumulativeVD:F3}V ({cumulativeVDPercent:F2}%)");
                     }
 
                     Console.WriteLine($"  └─────────────────────────────────────────────────────────────");
@@ -2932,11 +3234,18 @@ namespace Sayanho.Core.Logic
                     };
 
                     double cumulativeVD = 0;
+                    double cumulativeVDPercent = 0;
+                    double reportBranchV = path.SupplyVoltage;
                     for (int i = 0; i < path.Connectors.Count; i++)
                     {
                         var conn = path.Connectors[i];
+                        double segV = ResolveConnectorNominalVoltage(conn, reportBranchV);
                         double segmentVD = CalculateConnectorVoltageDrop(conn);
                         cumulativeVD += segmentVD;
+                        cumulativeVDPercent += segV > 0 ? (segmentVD / segV * 100.0) : 0.0;
+                        if (conn.TargetItem?.Name == "Transformer") reportBranchV = 415.0;
+                        else if (conn.TargetItem?.Name is "SPN DB" or "HTPN") reportBranchV = 230.0;
+                        else reportBranchV = segV;
 
                         string size = "";
                         if (conn.Properties != null)
@@ -2961,7 +3270,7 @@ namespace Sayanho.Core.Logic
                             Current = current,
                             SegmentVD = segmentVD,
                             CumulativeVD = cumulativeVD,
-                            CumulativeVDPercent = (cumulativeVD / path.SupplyVoltage * 100)
+                            CumulativeVDPercent = cumulativeVDPercent
                         });
                     }
                     loadData.Paths.Add(pathData);

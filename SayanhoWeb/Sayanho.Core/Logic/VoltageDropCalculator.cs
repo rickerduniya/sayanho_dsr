@@ -17,9 +17,11 @@ namespace Sayanho.Core.Logic
         private static Dictionary<double, double>? _copperWireVoltageDropTable;
         private static Dictionary<double, double>? _copperCableTwinCoreVoltageDropTable;
         private static Dictionary<double, double>? _copperCableMultiCoreVoltageDropTable;
+        private static Dictionary<double, double>? _copperReactanceTable;
         private static Dictionary<double, double>? _aluminiumWireVoltageDropTable;
         private static Dictionary<double, double>? _aluminiumCableTwinCoreVoltageDropTable;
         private static Dictionary<double, double>? _aluminiumCableMultiCoreVoltageDropTable;
+        private static Dictionary<double, double>? _aluminiumReactanceTable;
 
         private static bool _tablesLoaded = false;
         private static readonly object _loadLock = new object();
@@ -65,26 +67,29 @@ namespace Sayanho.Core.Logic
             _aluminiumWireVoltageDropTable = aluminiumData.singleCore;
             _aluminiumCableTwinCoreVoltageDropTable = aluminiumData.twinCore;
             _aluminiumCableMultiCoreVoltageDropTable = aluminiumData.multiCore;
+            _aluminiumReactanceTable = aluminiumData.reactance;
 
             // Load Copper data from table "26"
             var copperData = LoadVoltageDropTable(conn, "26");
             _copperWireVoltageDropTable = copperData.singleCore;
             _copperCableTwinCoreVoltageDropTable = copperData.twinCore;
             _copperCableMultiCoreVoltageDropTable = copperData.multiCore;
+            _copperReactanceTable = copperData.reactance;
 
-            Console.WriteLine($"Loaded Aluminium voltage drop data: {_aluminiumCableTwinCoreVoltageDropTable?.Count ?? 0} sizes (1-phase), {_aluminiumCableMultiCoreVoltageDropTable?.Count ?? 0} sizes (3-phase)");
-            Console.WriteLine($"Loaded Copper voltage drop data: {_copperCableTwinCoreVoltageDropTable?.Count ?? 0} sizes (1-phase), {_copperCableMultiCoreVoltageDropTable?.Count ?? 0} sizes (3-phase)");
+            Console.WriteLine($"Loaded Aluminium voltage drop data: {_aluminiumCableTwinCoreVoltageDropTable?.Count ?? 0} sizes (1-phase), {_aluminiumCableMultiCoreVoltageDropTable?.Count ?? 0} sizes (3-phase), {_aluminiumReactanceTable?.Count ?? 0} reactance entries");
+            Console.WriteLine($"Loaded Copper voltage drop data: {_copperCableTwinCoreVoltageDropTable?.Count ?? 0} sizes (1-phase), {_copperCableMultiCoreVoltageDropTable?.Count ?? 0} sizes (3-phase), {_copperReactanceTable?.Count ?? 0} reactance entries");
         }
 
         /// <summary>
         /// Load voltage drop table from a specific database table
         /// </summary>
-        private static (Dictionary<double, double> singleCore, Dictionary<double, double> twinCore, Dictionary<double, double> multiCore) 
+        private static (Dictionary<double, double> singleCore, Dictionary<double, double> twinCore, Dictionary<double, double> multiCore, Dictionary<double, double> reactance) 
             LoadVoltageDropTable(SqliteConnection conn, string tableName)
         {
             var singleCore = new Dictionary<double, double>();
             var twinCore = new Dictionary<double, double>();
             var multiCore = new Dictionary<double, double>();
+            var reactance = new Dictionary<double, double>();
 
             try
             {
@@ -92,12 +97,13 @@ namespace Sayanho.Core.Logic
                 cmd.CommandText = $"SELECT * FROM \"{tableName}\"";
                 using var reader = cmd.ExecuteReader();
 
-                // Find column indices for mV/A/m values
+                // Find column indices for R (mV/A/m = mΩ/m) and Reactance X (mΩ/m) values
                 int sizeColIdx = -1;
                 int singleCoreColIdx = -1;
                 int twinCoreColIdx = -1;
                 int multiCoreColIdx = -1;
                 int genericInAirColIdx = -1; // For simplified structure with single mV/A/m column
+                int reactanceColIdx = -1;
 
                 // Log all column names for debugging
                 var allColumns = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
@@ -111,6 +117,10 @@ namespace Sayanho.Core.Logic
                     if (colName.Contains("Size", StringComparison.OrdinalIgnoreCase))
                     {
                         sizeColIdx = i;
+                    }
+                    else if (colName.Contains("Reactance", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reactanceColIdx = i;
                     }
                     // Try multiple patterns for 1-phase (single core / twin core)
                     else if (colName.Contains("1 Phase", StringComparison.OrdinalIgnoreCase) ||
@@ -176,10 +186,10 @@ namespace Sayanho.Core.Logic
                 if (sizeColIdx == -1)
                 {
                     Console.WriteLine($"Warning: Could not find Size column in table {tableName}");
-                    return (singleCore, twinCore, multiCore);
+                    return (singleCore, twinCore, multiCore, reactance);
                 }
 
-                Console.WriteLine($"Table {tableName} detected: Size={sizeColIdx}, SingleCore={singleCoreColIdx}, TwinCore={twinCoreColIdx}, MultiCore={multiCoreColIdx}, GenericInAir={genericInAirColIdx}");
+                Console.WriteLine($"Table {tableName} detected: Size={sizeColIdx}, SingleCore={singleCoreColIdx}, TwinCore={twinCoreColIdx}, MultiCore={multiCoreColIdx}, Reactance={reactanceColIdx}, GenericInAir={genericInAirColIdx}");
 
                 // Read all rows
                 while (reader.Read())
@@ -187,13 +197,13 @@ namespace Sayanho.Core.Logic
                     string? sizeStr = reader[sizeColIdx]?.ToString();
                     if (string.IsNullOrWhiteSpace(sizeStr)) continue;
 
-                    if (!double.TryParse(sizeStr, out double size)) continue;
+                    if (!double.TryParse(sizeStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double size)) continue;
 
                     // Parse and store voltage drop values for each core type
                     if (singleCoreColIdx >= 0)
                     {
                         string? valueStr = reader[singleCoreColIdx]?.ToString();
-                        if (double.TryParse(valueStr, out double value))
+                        if (double.TryParse(valueStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double value))
                         {
                             singleCore[size] = value;
                         }
@@ -202,7 +212,7 @@ namespace Sayanho.Core.Logic
                     if (twinCoreColIdx >= 0)
                     {
                         string? valueStr = reader[twinCoreColIdx]?.ToString();
-                        if (double.TryParse(valueStr, out double value))
+                        if (double.TryParse(valueStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double value))
                         {
                             twinCore[size] = value;
                         }
@@ -211,9 +221,18 @@ namespace Sayanho.Core.Logic
                     if (multiCoreColIdx >= 0)
                     {
                         string? valueStr = reader[multiCoreColIdx]?.ToString();
-                        if (double.TryParse(valueStr, out double value))
+                        if (double.TryParse(valueStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double value))
                         {
                             multiCore[size] = value;
+                        }
+                    }
+
+                    if (reactanceColIdx >= 0)
+                    {
+                        string? valueStr = reader[reactanceColIdx]?.ToString();
+                        if (double.TryParse(valueStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double value))
+                        {
+                            reactance[size] = value;
                         }
                     }
                 }
@@ -223,7 +242,7 @@ namespace Sayanho.Core.Logic
                 Console.WriteLine($"Error loading voltage drop table {tableName}: {ex.Message}");
             }
 
-            return (singleCore, twinCore, multiCore);
+            return (singleCore, twinCore, multiCore, reactance);
         }
 
         /// <summary>
@@ -234,9 +253,11 @@ namespace Sayanho.Core.Logic
             _copperWireVoltageDropTable = new Dictionary<double, double>();
             _copperCableTwinCoreVoltageDropTable = new Dictionary<double, double>();
             _copperCableMultiCoreVoltageDropTable = new Dictionary<double, double>();
+            _copperReactanceTable = new Dictionary<double, double>();
             _aluminiumWireVoltageDropTable = new Dictionary<double, double>();
             _aluminiumCableTwinCoreVoltageDropTable = new Dictionary<double, double>();
             _aluminiumCableMultiCoreVoltageDropTable = new Dictionary<double, double>();
+            _aluminiumReactanceTable = new Dictionary<double, double>();
         }
 
         /// <summary>
@@ -247,7 +268,16 @@ namespace Sayanho.Core.Logic
             lock (_loadLock)
             {
                 _tablesLoaded = false;
-                EnsureTablesLoaded();
+                try
+                {
+                    LoadVoltageDropTablesFromDatabase();
+                    _tablesLoaded = true;
+                }
+                catch
+                {
+                    InitializeEmptyTables();
+                    _tablesLoaded = true;
+                }
             }
         }
 
@@ -322,11 +352,21 @@ namespace Sayanho.Core.Logic
         /// <param name="length">Cable length in metres</param>
         /// <param name="isThreePhase">True for 3-phase system, false for single-phase</param>
         /// <returns>Voltage drop in volts</returns>
-        public static double CalculateCableVoltageDrop(string conductor, double cableSize, double current, double length, bool isThreePhase = false)
+        public static double CalculateCableVoltageDrop(string conductor, double cableSize, double current, double length, bool isThreePhase = false, double powerFactor = 0.85)
+        {
+            var (voltageDropVolts, _, _) = CalculateCableVoltageDropWithDetails(conductor, cableSize, current, length, isThreePhase, powerFactor);
+            return voltageDropVolts;
+        }
+
+        /// <summary>
+        /// Calculate voltage drop for a cable and return detailed results including effective Z = R cos(phi) + X sin(phi) (mV/A/m).
+        /// </summary>
+        public static (double voltageDropVolts, double mVPerAmpPerMeter, double phaseMultiplier) CalculateCableVoltageDropWithDetails(
+            string conductor, double cableSize, double current, double length, bool isThreePhase = false, double powerFactor = 0.85)
         {
             if (!ApplicationSettings.Instance.VoltageDropEnabled)
             {
-                return 0; // Voltage drop calculation is disabled
+                return (0, 0, 0);
             }
 
             var voltageDropTable = GetVoltageDropTableByPhase(conductor, isThreePhase);
@@ -335,54 +375,27 @@ namespace Sayanho.Core.Logic
             if (voltageDropTable == null || !voltageDropTable.Any())
             {
                 Console.WriteLine($"Warning: No voltage drop table found for {conductor} {phaseType}");
-                return 0;
+                return (0, 0, 0);
             }
 
-            double voltageDropPerAmpPerMeter = GetVoltageDropForSize(voltageDropTable, cableSize);
-            if (voltageDropPerAmpPerMeter <= 0)
+            double rPerMeter = GetVoltageDropForSize(voltageDropTable, cableSize);
+            if (rPerMeter <= 0)
             {
                 Console.WriteLine($"Warning: No voltage drop data found for cable size {cableSize} sq.mm");
-                return 0;
+                return (0, 0, 0);
             }
 
-            // Voltage drop formula with return phase consideration:
-            // Single-phase: VD = 2 × (mV/A/m) × I × L / 1000  (factor of 2 for current going out AND returning via neutral)
-            // Three-phase:  VD = √3 × (mV/A/m) × I × L / 1000 (factor of √3 ≈ 1.732 for balanced 3-phase)
+            double xPerMeter = GetReactanceForSize(conductor, cableSize);
+            double effectiveImpedance = ComputeEffectiveImpedance(rPerMeter, xPerMeter, powerFactor);
+
+            // Standard IEC/IS 732 voltage drop formula:
+            // Single-phase: VD = 2 * (R*cosPhi + X*sinPhi) * I * L / 1000
+            // Three-phase:  VD = sqrt(3) * (R*cosPhi + X*sinPhi) * I * L / 1000
             double phaseMultiplier = isThreePhase ? Math.Sqrt(3) : 2.0;
-            double voltageDropVolts = (phaseMultiplier * voltageDropPerAmpPerMeter * current * length) / 1000.0;
+            double voltageDropVolts = (phaseMultiplier * effectiveImpedance * current * length) / 1000.0;
             
-            Console.WriteLine($"Cable voltage drop: {conductor} {phaseType} {cableSize}sq.mm, {current}A, {length}m = {voltageDropVolts:F3}V (mV/A/m={voltageDropPerAmpPerMeter}, multiplier={phaseMultiplier:F3})");
-            return voltageDropVolts;
-        }
-
-        /// <summary>
-        /// Calculate voltage drop for a cable and return detailed results including mV/A/m from database.
-        /// </summary>
-        public static (double voltageDropVolts, double mVPerAmpPerMeter, double phaseMultiplier) CalculateCableVoltageDropWithDetails(
-            string conductor, double cableSize, double current, double length, bool isThreePhase = false)
-        {
-            if (!ApplicationSettings.Instance.VoltageDropEnabled)
-            {
-                return (0, 0, 0);
-            }
-
-            var voltageDropTable = GetVoltageDropTableByPhase(conductor, isThreePhase);
-            
-            if (voltageDropTable == null || !voltageDropTable.Any())
-            {
-                return (0, 0, 0);
-            }
-
-            double voltageDropPerAmpPerMeter = GetVoltageDropForSize(voltageDropTable, cableSize);
-            if (voltageDropPerAmpPerMeter <= 0)
-            {
-                return (0, 0, 0);
-            }
-
-            double phaseMultiplier = isThreePhase ? Math.Sqrt(3) : 2.0;
-            double voltageDropVolts = (phaseMultiplier * voltageDropPerAmpPerMeter * current * length) / 1000.0;
-            
-            return (voltageDropVolts, voltageDropPerAmpPerMeter, phaseMultiplier);
+            Console.WriteLine($"Cable voltage drop: {conductor} {phaseType} {cableSize}sq.mm, {current}A, {length}m, PF={powerFactor:F2} = {voltageDropVolts:F3}V (R={rPerMeter}, X={xPerMeter}, Z_eff={effectiveImpedance:F3}, multiplier={phaseMultiplier:F3})");
+            return (voltageDropVolts, effectiveImpedance, phaseMultiplier);
         }
 
         /// <summary>
@@ -416,7 +429,7 @@ namespace Sayanho.Core.Logic
         /// <param name="length">Wire length in metres</param>
         /// <param name="isThreePhase">True for 3-phase system, false for single-phase (default: false for wires)</param>
         /// <returns>Voltage drop in volts</returns>
-        public static double CalculateWireVoltageDrop(string conductor, double wireSize, double current, double length, bool isThreePhase = false)
+        public static double CalculateWireVoltageDrop(string conductor, double wireSize, double current, double length, bool isThreePhase = false, double powerFactor = 0.85)
         {
             if (!ApplicationSettings.Instance.VoltageDropEnabled)
             {
@@ -433,21 +446,61 @@ namespace Sayanho.Core.Logic
                 return 0;
             }
 
-            double voltageDropPerAmpPerMeter = GetVoltageDropForSize(voltageDropTable, wireSize);
-            if (voltageDropPerAmpPerMeter <= 0)
+            double rPerMeter = GetVoltageDropForSize(voltageDropTable, wireSize);
+            if (rPerMeter <= 0)
             {
                 Console.WriteLine($"Warning: No voltage drop data found for wire size {wireSize} sq.mm");
                 return 0;
             }
 
-            // Voltage drop formula with return phase consideration:
-            // Single-phase: VD = 2 × (mV/A/m) × I × L / 1000  (factor of 2 for current going out AND returning via neutral)
-            // Three-phase:  VD = √3 × (mV/A/m) × I × L / 1000 (factor of √3 ≈ 1.732 for balanced 3-phase)
+            double xPerMeter = GetReactanceForSize(conductor, wireSize);
+            double effectiveImpedance = ComputeEffectiveImpedance(rPerMeter, xPerMeter, powerFactor);
+
             double phaseMultiplier = isThreePhase ? Math.Sqrt(3) : 2.0;
-            double voltageDropVolts = (phaseMultiplier * voltageDropPerAmpPerMeter * current * length) / 1000.0;
+            double voltageDropVolts = (phaseMultiplier * effectiveImpedance * current * length) / 1000.0;
             
-            Console.WriteLine($"Wire voltage drop: {conductor} {phaseType} {wireSize}sq.mm, {current}A, {length}m = {voltageDropVolts:F3}V (mV/A/m={voltageDropPerAmpPerMeter}, multiplier={phaseMultiplier:F3})");
+            Console.WriteLine($"Wire voltage drop: {conductor} {phaseType} {wireSize}sq.mm, {current}A, {length}m, PF={powerFactor:F2} = {voltageDropVolts:F3}V (R={rPerMeter}, X={xPerMeter}, Z_eff={effectiveImpedance:F3}, multiplier={phaseMultiplier:F3})");
             return voltageDropVolts;
+        }
+
+        private static double ComputeEffectiveImpedance(double rPerMeter, double xPerMeter, double powerFactor)
+        {
+            double clampedPf = Math.Clamp(powerFactor > 0 ? powerFactor : 0.85, 0.1, 1.0);
+            double sinPhi = Math.Sqrt(Math.Max(0.0, 1.0 - clampedPf * clampedPf));
+            return rPerMeter * clampedPf + xPerMeter * sinPhi;
+        }
+
+        private static double GetReactanceForSize(string conductor, double size)
+        {
+            EnsureTablesLoaded();
+            if (string.IsNullOrWhiteSpace(conductor) || size <= 0) return 0;
+
+            bool isCopper = conductor.Equals("Copper", StringComparison.OrdinalIgnoreCase) ||
+                           conductor.Contains("Cu", StringComparison.OrdinalIgnoreCase);
+            bool isAluminium = conductor.Equals("Aluminium", StringComparison.OrdinalIgnoreCase) ||
+                              conductor.Contains("Al", StringComparison.OrdinalIgnoreCase);
+
+            var reactanceTable = isCopper
+                ? _copperReactanceTable
+                : (isAluminium ? _aluminiumReactanceTable : null);
+
+            if (reactanceTable == null || !reactanceTable.Any()) return 0;
+            if (reactanceTable.TryGetValue(size, out double exact)) return exact;
+
+            var smallerSizes = reactanceTable.Keys.Where(k => k < size).OrderBy(k => k).ToList();
+            var largerSizes = reactanceTable.Keys.Where(k => k > size).OrderBy(k => k).ToList();
+
+            if (smallerSizes.Any() && largerSizes.Any())
+            {
+                double s1 = smallerSizes.Last();
+                double s2 = largerSizes.First();
+                double t = (size - s1) / (s2 - s1);
+                return reactanceTable[s1] + t * (reactanceTable[s2] - reactanceTable[s1]);
+            }
+
+            if (largerSizes.Any()) return reactanceTable[largerSizes.First()];
+            if (smallerSizes.Any()) return reactanceTable[smallerSizes.Last()];
+            return 0;
         }
 
         /// <summary>
@@ -558,29 +611,39 @@ namespace Sayanho.Core.Logic
         /// </summary>
         private static double GetVoltageDropForSize(Dictionary<double, double> voltageDropTable, double size)
         {
-            if (voltageDropTable.ContainsKey(size))
+            if (size <= 0 || voltageDropTable == null || !voltageDropTable.Any())
+                return 0;
+
+            if (voltageDropTable.TryGetValue(size, out double exactValue))
             {
-                return voltageDropTable[size];
+                return exactValue;
             }
 
-            // If exact size not found, interpolate or use the closest larger size
-            var largeSizes = voltageDropTable.Keys.Where(k => k >= size).OrderBy(k => k).ToList();
-            if (largeSizes.Any())
+            // Interpolate inversely with cross-sectional area (R ~ 1/A) between neighbors,
+            // or fall back conservatively to smaller conductor resistance rather than optimistic larger sizes.
+            var smallerSizes = voltageDropTable.Keys.Where(k => k < size).OrderBy(k => k).ToList();
+            var largerSizes = voltageDropTable.Keys.Where(k => k > size).OrderBy(k => k).ToList();
+
+            if (smallerSizes.Any() && largerSizes.Any())
             {
-                var closestSize = largeSizes.First();
-                Console.WriteLine($"Using voltage drop data for {closestSize} sq.mm (requested: {size} sq.mm)");
-                return voltageDropTable[closestSize];
+                double s1 = smallerSizes.Last();
+                double s2 = largerSizes.First();
+                double inv1 = 1.0 / s1;
+                double inv2 = 1.0 / s2;
+                double invSize = 1.0 / size;
+                double t = (invSize - inv1) / (inv2 - inv1);
+                return voltageDropTable[s1] + t * (voltageDropTable[s2] - voltageDropTable[s1]);
             }
 
-            // If no larger size available, use the largest available
-            if (voltageDropTable.Keys.Any())
+            if (largerSizes.Any())
             {
-                var maxSize = voltageDropTable.Keys.Max();
-                Console.WriteLine($"Warning: Requested size {size} sq.mm exceeds available data, using {maxSize} sq.mm");
-                return voltageDropTable[maxSize];
+                double minSize = largerSizes.First();
+                return voltageDropTable[minSize] * (minSize / size);
             }
 
-            return 0;
+            double maxSize = smallerSizes.Last();
+            Console.WriteLine($"Warning: Requested size {size} sq.mm exceeds available data, using conservative {maxSize} sq.mm");
+            return voltageDropTable[maxSize];
         }
 
         /// <summary>
@@ -651,7 +714,7 @@ namespace Sayanho.Core.Logic
         /// <param name="isWire">True for wire, false for cable</param>
         /// <returns>True if voltage drop is acceptable</returns>
         public static bool CheckVoltageDropCompliance(string conductor, double size, double current, double length,
-            bool isThreePhase = false, double maxAllowedVoltageDropPercent = -1, double supplyVoltage = -1, bool isWire = false)
+            bool isThreePhase = false, double maxAllowedVoltageDropPercent = -1, double supplyVoltage = -1, bool isWire = false, double powerFactor = 0.85)
         {
             if (!ApplicationSettings.Instance.VoltageDropEnabled)
             {
@@ -676,11 +739,11 @@ namespace Sayanho.Core.Logic
             
             if (isWire)
             {
-                voltageDropVolts = CalculateWireVoltageDrop(conductor, size, current, length, isThreePhase);
+                voltageDropVolts = CalculateWireVoltageDrop(conductor, size, current, length, isThreePhase, powerFactor);
             }
             else
             {
-                voltageDropVolts = CalculateCableVoltageDrop(conductor, size, current, length, isThreePhase);
+                voltageDropVolts = CalculateCableVoltageDrop(conductor, size, current, length, isThreePhase, powerFactor);
             }
 
             double maxAllowedVoltageDrop = supplyVoltage * (maxAllowedVoltageDropPercent / 100.0);

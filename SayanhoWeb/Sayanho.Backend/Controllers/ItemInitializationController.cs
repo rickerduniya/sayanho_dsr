@@ -164,6 +164,7 @@ namespace Sayanho.Backend.Controllers
                     var acc = new Dictionary<string, string>(matchedEndBox)
                     {
                         ["endbox_required"] = "true",
+                        ["number_of_endbox"] = "2",
                         ["Item"] = "End box for SPN DB"
                     };
                     response.Accessories.Add(acc);
@@ -219,6 +220,7 @@ namespace Sayanho.Backend.Controllers
                     var acc = new Dictionary<string, string>(matchedEndBox)
                     {
                         ["endbox_required"] = "true",
+                        ["number_of_endbox"] = "2",
                         ["Item"] = "End box for Horizontal TPN DB"
                     };
                     response.Accessories.Add(acc);

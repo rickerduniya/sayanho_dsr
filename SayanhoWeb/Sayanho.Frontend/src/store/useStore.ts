@@ -382,87 +382,97 @@ export const useStore = create<StoreState>((set, get) => ({
         };
     }),
 
-    undo: () => set((state) => {
-        const activeSheet = state.sheets.find(s => s.sheetId === state.activeSheetId);
-        if (!activeSheet || activeSheet.undoStack.length === 0) return {};
+    undo: () => {
+        let didRestore = false;
+        set((state) => {
+            const activeSheet = state.sheets.find(s => s.sheetId === state.activeSheetId);
+            if (!activeSheet || activeSheet.undoStack.length === 0) return {};
 
-        const currentSnapshot: CanvasSheetState = deepClone({
-            canvasItems: activeSheet.canvasItems,
-            storedConnectors: activeSheet.storedConnectors,
-            existingLinePoints: activeSheet.existingLinePoints,
-            existingConnections: activeSheet.existingConnections,
-            scale: activeSheet.scale,
-            stagingItems: state.stagingItems,
-            placedStagingIds: Array.from(state.placedStagingIds)
+            const currentSnapshot: CanvasSheetState = deepClone({
+                canvasItems: activeSheet.canvasItems,
+                storedConnectors: activeSheet.storedConnectors,
+                existingLinePoints: activeSheet.existingLinePoints,
+                existingConnections: activeSheet.existingConnections,
+                scale: activeSheet.scale,
+                stagingItems: state.stagingItems,
+                placedStagingIds: Array.from(state.placedStagingIds)
+            });
+
+            const previousSnapshot = activeSheet.undoStack[activeSheet.undoStack.length - 1];
+            const { stagingItems: prevStagingItems, placedStagingIds: prevPlaced, ...previousSheetSnapshot } = previousSnapshot as CanvasSheetState;
+            const newUndoStack = activeSheet.undoStack.slice(0, -1);
+            const newRedoStack = [...activeSheet.redoStack, currentSnapshot].slice(-MAX_HISTORY);
+
+            // Preserve current view state (viewport/zoom) across undo
+            const keepScale = activeSheet.scale;
+            const keepViewportX = activeSheet.viewportX;
+            const keepViewportY = activeSheet.viewportY;
+            didRestore = true;
+
+            return {
+                sheets: state.sheets.map(s => s.sheetId === state.activeSheetId ? {
+                    ...s,
+                    ...previousSheetSnapshot,
+                    scale: keepScale,
+                    viewportX: keepViewportX,
+                    viewportY: keepViewportY,
+                    undoStack: newUndoStack,
+                    redoStack: newRedoStack
+                } : s),
+                selectedItemIds: [],
+                selectedConnectorIndices: [],
+                stagingItems: prevStagingItems ?? state.stagingItems,
+                placedStagingIds: new Set(prevPlaced ?? Array.from(state.placedStagingIds))
+            };
         });
+        if (didRestore) get().calculateNetwork();
+    },
 
-        const previousSnapshot = activeSheet.undoStack[activeSheet.undoStack.length - 1];
-        const { stagingItems: prevStagingItems, placedStagingIds: prevPlaced, ...previousSheetSnapshot } = previousSnapshot as CanvasSheetState;
-        const newUndoStack = activeSheet.undoStack.slice(0, -1);
-        const newRedoStack = [...activeSheet.redoStack, currentSnapshot];
+    redo: () => {
+        let didRestore = false;
+        set((state) => {
+            const activeSheet = state.sheets.find(s => s.sheetId === state.activeSheetId);
+            if (!activeSheet || activeSheet.redoStack.length === 0) return {};
 
-        // Preserve current view state (viewport/zoom) across undo
-        const keepScale = activeSheet.scale;
-        const keepViewportX = activeSheet.viewportX;
-        const keepViewportY = activeSheet.viewportY;
+            const currentSnapshot: CanvasSheetState = deepClone({
+                canvasItems: activeSheet.canvasItems,
+                storedConnectors: activeSheet.storedConnectors,
+                existingLinePoints: activeSheet.existingLinePoints,
+                existingConnections: activeSheet.existingConnections,
+                scale: activeSheet.scale,
+                stagingItems: state.stagingItems,
+                placedStagingIds: Array.from(state.placedStagingIds)
+            });
 
-        return {
-            sheets: state.sheets.map(s => s.sheetId === state.activeSheetId ? {
-                ...s,
-                ...previousSheetSnapshot,
-                scale: keepScale,
-                viewportX: keepViewportX,
-                viewportY: keepViewportY,
-                undoStack: newUndoStack,
-                redoStack: newRedoStack
-            } : s),
-            selectedItemIds: [],
-            selectedConnectorIndices: [],
-            stagingItems: prevStagingItems ?? state.stagingItems,
-            placedStagingIds: new Set(prevPlaced ?? Array.from(state.placedStagingIds))
-        };
-    }),
+            const nextSnapshot = activeSheet.redoStack[activeSheet.redoStack.length - 1];
+            const { stagingItems: nextStagingItems, placedStagingIds: nextPlaced, ...nextSheetSnapshot } = nextSnapshot as CanvasSheetState;
+            const newRedoStack = activeSheet.redoStack.slice(0, -1);
+            const newUndoStack = [...activeSheet.undoStack, currentSnapshot].slice(-MAX_HISTORY);
 
-    redo: () => set((state) => {
-        const activeSheet = state.sheets.find(s => s.sheetId === state.activeSheetId);
-        if (!activeSheet || activeSheet.redoStack.length === 0) return {};
+            // Preserve current view state (viewport/zoom) across redo
+            const keepScale = activeSheet.scale;
+            const keepViewportX = activeSheet.viewportX;
+            const keepViewportY = activeSheet.viewportY;
+            didRestore = true;
 
-        const currentSnapshot: CanvasSheetState = deepClone({
-            canvasItems: activeSheet.canvasItems,
-            storedConnectors: activeSheet.storedConnectors,
-            existingLinePoints: activeSheet.existingLinePoints,
-            existingConnections: activeSheet.existingConnections,
-            scale: activeSheet.scale,
-            stagingItems: state.stagingItems,
-            placedStagingIds: Array.from(state.placedStagingIds)
+            return {
+                sheets: state.sheets.map(s => s.sheetId === state.activeSheetId ? {
+                    ...s,
+                    ...nextSheetSnapshot,
+                    scale: keepScale,
+                    viewportX: keepViewportX,
+                    viewportY: keepViewportY,
+                    undoStack: newUndoStack,
+                    redoStack: newRedoStack
+                } : s),
+                selectedItemIds: [],
+                selectedConnectorIndices: [],
+                stagingItems: nextStagingItems ?? state.stagingItems,
+                placedStagingIds: new Set(nextPlaced ?? Array.from(state.placedStagingIds))
+            };
         });
-
-        const nextSnapshot = activeSheet.redoStack[activeSheet.redoStack.length - 1];
-        const { stagingItems: nextStagingItems, placedStagingIds: nextPlaced, ...nextSheetSnapshot } = nextSnapshot as CanvasSheetState;
-        const newRedoStack = activeSheet.redoStack.slice(0, -1);
-        const newUndoStack = [...activeSheet.undoStack, currentSnapshot];
-
-        // Preserve current view state (viewport/zoom) across redo
-        const keepScale = activeSheet.scale;
-        const keepViewportX = activeSheet.viewportX;
-        const keepViewportY = activeSheet.viewportY;
-
-        return {
-            sheets: state.sheets.map(s => s.sheetId === state.activeSheetId ? {
-                ...s,
-                ...nextSheetSnapshot,
-                scale: keepScale,
-                viewportX: keepViewportX,
-                viewportY: keepViewportY,
-                undoStack: newUndoStack,
-                redoStack: newRedoStack
-            } : s),
-            selectedItemIds: [],
-            selectedConnectorIndices: [],
-            stagingItems: nextStagingItems ?? state.stagingItems,
-            placedStagingIds: new Set(nextPlaced ?? Array.from(state.placedStagingIds))
-        };
-    }),
+        if (didRestore) get().calculateNetwork();
+    },
 
     // --- Item Actions ---
 
@@ -1326,7 +1336,18 @@ export const useStore = create<StoreState>((set, get) => ({
             if (timer) clearTimeout(timer);
             timer = setTimeout(() => {
                 const { sheets } = get();
-                const sheetsCopy = JSON.parse(JSON.stringify(sheets));
+                // Shallow-clone mutable slices (properties & currentValues) instead of full JSON roundtrip
+                const sheetsCopy: CanvasSheet[] = sheets.map(s => ({
+                    ...s,
+                    canvasItems: s.canvasItems.map(it => ({
+                        ...it,
+                        properties: it.properties ? it.properties.map(p => ({ ...p })) : []
+                    })),
+                    storedConnectors: s.storedConnectors.map(c => ({
+                        ...c,
+                        currentValues: { ...(c.currentValues || {}) }
+                    }))
+                }));
                 const analyzer = new NetworkAnalyzer(sheetsCopy);
                 analyzer.analyzeNetwork();
                 set({ sheets: sheetsCopy });

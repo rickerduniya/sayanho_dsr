@@ -1,0 +1,128 @@
+import { describe, it, expect, vi } from 'vitest';
+
+vi.hoisted(() => {
+    if (typeof (globalThis as any).localStorage === 'undefined') {
+        const mem = new Map<string, string>();
+        (globalThis as any).localStorage = {
+            getItem: (k: string) => mem.get(k) ?? null,
+            setItem: (k: string, v: string) => mem.set(k, v),
+            removeItem: (k: string) => mem.delete(k),
+            clear: () => mem.clear(),
+            key: (i: number) => Array.from(mem.keys())[i] ?? null,
+            length: 0
+        };
+    }
+});
+
+import { NetworkAnalyzer } from '../NetworkAnalyzer';
+import { DiagramContextBuilder } from '../DiagramContextBuilder';
+import { LAYOUT_COMPONENT_DEFINITIONS } from '../LayoutComponentDefinitions';
+import { CanvasItem, CanvasSheet, Connector } from '../../types';
+
+const makeItem = (id: string, name: string, props: Record<string, string>, cpKeys: string[] = ['in', 'out']): CanvasItem => ({
+    uniqueID: id,
+    name,
+    position: { x: 0, y: 0 },
+    size: { width: 60, height: 60 },
+    connectionPoints: Object.fromEntries(cpKeys.map(k => [k, { x: 0, y: 0 }])) as any,
+    properties: [props],
+    alternativeCompany1: '',
+    alternativeCompany2: '',
+    locked: false,
+    idPoints: {},
+    incomer: {},
+    outgoing: [],
+    accessories: []
+});
+
+const makeConn = (source: CanvasItem, sourceKey: string, target: CanvasItem, targetKey: string, extra?: Partial<Connector>): Connector => ({
+    sourceItem: source,
+    sourcePointKey: sourceKey,
+    targetItem: target,
+    targetPointKey: targetKey,
+    materialType: 'Cable',
+    properties: {},
+    length: 10,
+    ...extra
+});
+
+describe('Audit Regression Suite (Physics, DiagramContext, Catalog)', () => {
+    it('calculates balanced 3-phase current using sqrt(3)*415*PF and sums line current via max(R,Y,B)', () => {
+        const source = makeItem('src', 'Source', { Type: '3-phase', Voltage: '415 V' }, ['out']);
+        const htpn = makeItem('htpn', 'HTPN', { Way: '4 way' }, ['in', 'out1_Red Phase', 'out1_Yellow Phase', 'out1_Blue Phase']);
+        const l1 = makeItem('l1', 'LED Light', { Power: '230 W' }, ['in']);
+        const l2 = makeItem('l2', 'LED Light', { Power: '230 W' }, ['in']);
+        const l3 = makeItem('l3', 'LED Light', { Power: '230 W' }, ['in']);
+
+        const cMain = makeConn(source, 'out', htpn, 'in');
+        const cR = makeConn(htpn, 'out1_Red Phase', l1, 'in');
+        const cY = makeConn(htpn, 'out1_Yellow Phase', l2, 'in');
+        const cB = makeConn(htpn, 'out1_Blue Phase', l3, 'in');
+
+        const sheet: CanvasSheet = {
+            sheetId: 's1',
+            name: 'SLD',
+            canvasItems: [source, htpn, l1, l2, l3],
+            storedConnectors: [cMain, cR, cY, cB],
+            existingLinePoints: [],
+            existingConnections: [],
+            scale: 1,
+            viewportX: 0,
+            viewportY: 0,
+            undoStack: [],
+            redoStack: []
+        };
+
+        new NetworkAnalyzer([sheet]).analyzeNetwork();
+
+        // Each LED phase draw at PF 0.90 = 230 / (230 * 0.90) = 1.11 A
+        const mainCurrent = parseFloat((cMain.currentValues?.['Current'] || '0').split(' ')[0]);
+        expect(mainCurrent).toBeCloseTo(1.11, 1);
+
+        // 3-phase 11.4 kW Lift at 415V, PF 0.85 => 11400 / (sqrt(3)*415*0.85) = 18.67 A (and R=Y=B=18.67 A)
+        const lift = makeItem('lift', 'Lifts', { 'Capacity & Stops': '11.4 kW' }, ['in']);
+        const cLift = makeConn(source, 'out', lift, 'in');
+        const sheet3ph: CanvasSheet = { ...sheet, canvasItems: [source, lift], storedConnectors: [cLift] };
+        new NetworkAnalyzer([sheet3ph]).analyzeNetwork();
+
+        const liftCurr = parseFloat((cLift.currentValues?.['Current'] || '0').split(' ')[0]);
+        const liftRCurr = parseFloat((cLift.currentValues?.['R_Current'] || '0').split(' ')[0]);
+        expect(liftCurr).toBeCloseTo(18.67, 1);
+        expect(liftRCurr).toBeCloseTo(18.67, 1);
+    });
+
+    it('validates cross-sheet Portals without false warnings and checks phase compatibility', () => {
+        const pOut = makeItem('p1', 'Portal', { NetId: 'N1', Direction: 'out' }, ['in']);
+        const pIn = makeItem('p2', 'Portal', { NetId: 'N1', Direction: 'in' }, ['out']);
+        const spn = makeItem('spn', 'SPN DB', { Way: '2+4' }, ['in', 'out1']);
+        const vtpn = makeItem('vtpn', 'VTPN', { Way: '4' }, ['in', 'out1']);
+
+        const badConn = makeConn(spn, 'out1', vtpn, 'in');
+
+        const s1: CanvasSheet = {
+            sheetId: 's1', name: 'Sheet 1', canvasItems: [pOut, spn, vtpn], storedConnectors: [badConn],
+            existingLinePoints: [], existingConnections: [], scale: 1, viewportX: 0, viewportY: 0, undoStack: [], redoStack: []
+        };
+        const s2: CanvasSheet = {
+            sheetId: 's2', name: 'Sheet 2', canvasItems: [pIn], storedConnectors: [],
+            existingLinePoints: [], existingConnections: [], scale: 1, viewportX: 0, viewportY: 0, undoStack: [], redoStack: []
+        };
+
+        const validation = DiagramContextBuilder.validateDiagram([s1, s2]);
+        expect(validation.warnings.filter(w => w.includes('Portal NetId N1'))).toHaveLength(0);
+        expect(validation.isValid).toBe(false);
+        expect(validation.errors.some(e => e.includes('Phase incompatibility'))).toBe(true);
+    });
+
+    it('recommends cable sizes using full per-conductor current without dividing 3-phase current by sqrt(3)', () => {
+        const rec1 = DiagramContextBuilder.getCableRecommendation(30, '1-phase');
+        const rec3 = DiagramContextBuilder.getCableRecommendation(30, '3-phase');
+        expect(rec3.minSize).toBe(rec1.minSize);
+        expect(rec3.current).toBe(30);
+    });
+
+    it('aligns component catalog ids for air_circulator and changeover_switch', () => {
+        expect(LAYOUT_COMPONENT_DEFINITIONS.air_circulator).toBeDefined();
+        expect(LAYOUT_COMPONENT_DEFINITIONS.changeover_switch).toBeDefined();
+    });
+});

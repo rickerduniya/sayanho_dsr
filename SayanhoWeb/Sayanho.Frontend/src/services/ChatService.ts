@@ -236,6 +236,16 @@ export class ChatService {
     private history: ChatMessage[] = [];
     private currentDiagramContext: string = '';
     private cachedContentName: string | null = null;
+    private cachedModelName: string | null = null;
+    private cachedToolMode: boolean | null = null;
+    private activeAbortController: AbortController | null = null;
+
+    cancelActiveRequest(): void {
+        if (this.activeAbortController) {
+            this.activeAbortController.abort();
+            this.activeAbortController = null;
+        }
+    }
 
     /**
      * Latched once the API tells us context caching is not permitted.
@@ -293,6 +303,10 @@ export class ChatService {
     reset() {
         this.history = [];
         this.loadedSkills = new Set<string>();
+        this.cachedContentName = null;
+        this.cachedModelName = null;
+        this.cachedToolMode = null;
+        this.cancelActiveRequest();
         this.imageRequestBudget = Number.POSITIVE_INFINITY;
         this.staticSystemPrompt = `You are the design agent for Sayanho, an electrical design application with two linked views:
 
@@ -503,6 +517,8 @@ short; the user watches a live action log, so do not narrate every call.`;
         this.history.push(userMessage);
 
         try {
+            this.cancelActiveRequest();
+            this.activeAbortController = new AbortController();
             const reasoning = (provider === 'openrouter' && (settings as any).reasoning) ? (settings as any).reasoning : undefined;
             const reasoningEffort = (provider === 'orcarouter' && (settings as any).reasoningEffort?.enabled)
                 ? (settings as any).reasoningEffort.effort
@@ -515,19 +531,20 @@ short; the user watches a live action log, so do not narrate every call.`;
                 ? (settings as any).reasoningEffort.effort
                 : undefined;
             const callProvider = async () => {
+                const signal = this.activeAbortController?.signal;
                 const result = provider === 'groq'
-                    ? await this.callGroq(apiKey, modelName, baseUrl)
+                    ? await this.callGroq(apiKey, modelName, baseUrl, signal)
                     : provider === 'openrouter'
-                        ? await this.callOpenRouter(apiKey, modelName, baseUrl, extraHeaders, reasoning)
+                        ? await this.callOpenRouter(apiKey, modelName, baseUrl, extraHeaders, reasoning, signal)
                         : provider === 'mistral'
-                            ? await this.callMistral(apiKey, modelName, baseUrl)
+                            ? await this.callMistral(apiKey, modelName, baseUrl, signal)
                             : provider === 'bai'
-                                ? await this.callBai(apiKey, modelName, baseUrl)
+                                ? await this.callBai(apiKey, modelName, baseUrl, signal)
                                 : provider === 'orcarouter'
-                                    ? await this.callOrcaRouter(apiKey, modelName, baseUrl, reasoningEffort)
+                                    ? await this.callOrcaRouter(apiKey, modelName, baseUrl, reasoningEffort, signal)
                                     : provider === 'zai'
-                                        ? await this.callZai(apiKey, modelName, baseUrl, zaiThinking, zaiReasoningEffort)
-                                        : await this.callGemini(apiKey, modelName);
+                                        ? await this.callZai(apiKey, modelName, baseUrl, zaiThinking, zaiReasoningEffort, signal)
+                                        : await this.callGemini(apiKey, modelName, signal);
 
                 // Charged only on a successful response, so a rate-limited retry
                 // does not silently burn the agent's chance to look at the plan.
@@ -548,8 +565,12 @@ short; the user watches a live action log, so do not narrate every call.`;
                     // Keep the last user message
                     const lastUserMsg = this.history[this.history.length - 1];
 
-                    // Reset history and context
+                    // Reset history, skill cache, and context
                     this.history = [];
+                    this.loadedSkills = new Set<string>();
+                    this.cachedContentName = null;
+                    this.cachedModelName = null;
+                    this.cachedToolMode = null;
                     const latestSheets = this.diagramCallbacks?.getSheets?.() || this.currentSheets;
                     await this.initializeContext(latestSheets);
 
@@ -788,23 +809,49 @@ short; the user watches a live action log, so do not narrate every call.`;
                     toolCalls.length = MAX_TOOL_CALLS_PER_TURN;
                 }
 
+                // Append synthetic tool responses for any unexecuted calls before returning early
+                // so future turns never inherit dangling assistant tool_calls (API 400).
+                const appendCancelledToolResponses = (startIndex: number, reason: string) => {
+                    for (let j = startIndex; j < toolCalls.length; j++) {
+                        const pendingCall = toolCalls[j];
+                        this.history.push({
+                            role: 'tool',
+                            tool_call_id: pendingCall.id,
+                            content: JSON.stringify({ cancelled: true, error: reason }),
+                            name: pendingCall.function?.name || 'unknown'
+                        } as any);
+                    }
+                };
+
                 // Handle all tool calls
-                for (const toolCall of toolCalls) {
+                for (let idx = 0; idx < toolCalls.length; idx++) {
+                    const toolCall = toolCalls[idx];
                     if (toolCallsExecuted >= maxCalls) {
+                        const reason = `Safety limit of ${maxCalls} tool calls reached.`;
+                        appendCancelledToolResponses(idx, reason);
                         this.history.push({
                             role: 'assistant',
                             content: `Stopped: reached the safety limit of ${maxCalls} tool calls. Increase Max tool calls in AI Settings if needed.`
                         });
                         return [...this.history];
                     }
-                    let result;
-                    const args = toolCall.function.arguments ? JSON.parse(toolCall.function.arguments) : {};
+
+                    let args: any = {};
+                    let parseError: string | null = null;
+                    if (toolCall.function.arguments) {
+                        try {
+                            args = JSON.parse(toolCall.function.arguments);
+                        } catch (parseEx: any) {
+                            parseError = `Malformed JSON tool arguments: ${parseEx?.message || 'parse failed'}`;
+                        }
+                    }
 
                     // Supervision gate. Checked between tool calls rather than
                     // mid-call so a stop can never leave the stores half-mutated.
                     if (this.agentHooks) {
                         const proceed = await this.agentHooks.beforeToolCall(toolCall.function.name, args);
                         if (!proceed) {
+                            appendCancelledToolResponses(idx, 'Stopped at user request.');
                             this.history.push({
                                 role: 'assistant',
                                 content: 'Stopped at your request. Everything placed so far is on the canvas and fully editable.'
@@ -813,10 +860,15 @@ short; the user watches a live action log, so do not narrate every call.`;
                         }
                     }
 
-                    try {
-                        result = await this.handleToolCall(toolCall.function.name, args);
-                    } catch (e: any) {
-                        result = { error: e.message || 'Tool execution failed' };
+                    let result: any;
+                    if (parseError) {
+                        result = { error: parseError };
+                    } else {
+                        try {
+                            result = await this.handleToolCall(toolCall.function.name, args);
+                        } catch (e: any) {
+                            result = { error: e.message || 'Tool execution failed' };
+                        }
                     }
 
                     this.agentHooks?.afterToolCall(toolCall.function.name, result);
@@ -961,7 +1013,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         return this.imageRequestBudget > 0;
     }
 
-    private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any): Promise<any> {
+    private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any, signal?: AbortSignal): Promise<any> {
         const body: any = {
             model: model,
             messages: this.buildOpenAiMessages(),
@@ -971,6 +1023,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         if (reasoning) body.reasoning = reasoning;
 
         const response = await axios.post(`${baseUrl}/chat/completions`, body, {
+            signal,
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
                 'Content-Type': 'application/json',
@@ -1012,13 +1065,16 @@ short; the user watches a live action log, so do not narrate every call.`;
         });
     }
 
-    private async callGemini(apiKey: string, model: string): Promise<any> {
+    private async callGemini(apiKey: string, model: string, signal?: AbortSignal): Promise<any> {
+        const currentToolMode = !!this.agentHooks;
+        if (this.cachedModelName !== model || this.cachedToolMode !== currentToolMode) {
+            this.cachedContentName = null;
+            this.cacheUnavailable = false;
+            this.cachedModelName = model;
+            this.cachedToolMode = currentToolMode;
+        }
+
         // 1. Try to use or create cached content for Static Prompt + Tools.
-        //
-        // `cacheUnavailable` latches after the first refusal. The free tier has
-        // TotalCachedContentStorageTokens = 0, so this POST fails with 429 every
-        // time — and without the latch we retried it before EVERY request,
-        // adding ~2s of latency per turn and a wasted round trip for nothing.
         if (!this.cachedContentName && !this.cacheUnavailable) {
             try {
                 // Create cache
@@ -1035,6 +1091,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 };
 
                 const cacheRes = await axios.post(cacheUrl, cacheBody, {
+                    signal,
                     headers: { 'Content-Type': 'application/json' }
                 });
 
@@ -1043,8 +1100,6 @@ short; the user watches a live action log, so do not narrate every call.`;
                     console.log("[ChatService] Created Gemini Cache:", this.cachedContentName);
                 }
             } catch (e: any) {
-                // 429 = the key's tier does not allow context caching at all.
-                // Anything else may be transient, so only latch on the former.
                 const status = e?.response?.status;
                 if (status === 429 || status === 403) {
                     this.cacheUnavailable = true;
@@ -1064,17 +1119,15 @@ short; the user watches a live action log, so do not narrate every call.`;
         };
 
         if (this.cachedContentName) {
-            // optimized mode
             body.cachedContent = this.cachedContentName;
-            // Tools and System Instruction are implied by cachedContent
         } else {
-            // legacy/fallback mode
             body.systemInstruction = { parts: [{ text: this.staticSystemPrompt }] };
             body.tools = [{ functionDeclarations: this.getGeminiTools() }];
         }
 
         try {
             const response = await axios.post(url, body, {
+                signal,
                 headers: { 'Content-Type': 'application/json' }
             });
             return response.data;
@@ -1083,7 +1136,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             if (this.cachedContentName && e.response && e.response.status === 404) {
                 console.warn("[ChatService] Cache not found (404), validating cache and retrying...");
                 this.cachedContentName = null;
-                return this.callGemini(apiKey, model); // Recursive retry (once)
+                return this.callGemini(apiKey, model, signal); // Recursive retry (once)
             }
             throw e;
         }
@@ -1096,20 +1149,11 @@ short; the user watches a live action log, so do not narrate every call.`;
 
         for (const msg of history) {
             if (msg.role === 'system') {
-                // In new architecture, system prompt is static and handled via cache or separate field
-                // We do NOT add it to contents array for Gemini
                 continue;
             }
 
             const parts: any[] = [];
 
-            // Text content.
-            //
-            // Skipped for tool messages: their `content` IS the JSON result, and
-            // it is already carried below as a structured functionResponse.
-            // Pushing both sent every tool result twice — a 6 KB skill document
-            // counted twice against the prompt on every subsequent turn, which is
-            // most of why a 7-room plan reached 19k prompt tokens.
             if (msg.content && msg.role !== 'tool') {
                 parts.push({ text: msg.content });
             }
@@ -1117,8 +1161,6 @@ short; the user watches a live action log, so do not narrate every call.`;
             // Image content
             if (msg.role === 'user' && msg.images && msg.images.length > 0 && includeImages) {
                 msg.images.forEach(imgDataUri => {
-                    // Extract base64 and mime type
-                    // Data URI format: data:[<mediatype>][;base64],<data>
                     const matches = imgDataUri.match(/^data:([^;]+);base64,(.+)$/);
                     if (matches && matches.length === 3) {
                         parts.push({
@@ -1131,16 +1173,23 @@ short; the user watches a live action log, so do not narrate every call.`;
                 });
             }
 
-            // Tool calls - reconstruct Gemini format with thoughtSignature as sibling
+            // Tool calls - reconstruct Gemini format safely
             if (msg.tool_calls) {
                 msg.tool_calls.forEach((tc: any) => {
+                    let parsedArgs: any = {};
+                    if (tc.function?.arguments) {
+                        try {
+                            parsedArgs = JSON.parse(tc.function.arguments);
+                        } catch {
+                            parsedArgs = { _raw: tc.function.arguments };
+                        }
+                    }
                     const partObj: any = {
                         functionCall: {
                             name: tc.function.name,
-                            args: JSON.parse(tc.function.arguments)
+                            args: parsedArgs
                         }
                     };
-                    // CRITICAL: thoughtSignature must be a sibling to functionCall, not inside it
                     if (tc.thoughtSignature) {
                         partObj.thoughtSignature = tc.thoughtSignature;
                     }
@@ -1148,20 +1197,28 @@ short; the user watches a live action log, so do not narrate every call.`;
                 });
             }
 
-            // Tool responses
+            // Tool responses (Gemini expects all parallel functionResponses merged into a single 'user' turn)
             if (msg.role === 'tool') {
-                parts.push({
+                let parsedResp: any;
+                try {
+                    parsedResp = JSON.parse(msg.content);
+                } catch {
+                    parsedResp = { raw: msg.content };
+                }
+                const respPart = {
                     functionResponse: {
                         name: msg.name,
-                        response: JSON.parse(msg.content)
+                        response: parsedResp
                     }
-                });
+                };
+                const prev = contents[contents.length - 1];
+                if (prev && prev.role === 'user' && Array.isArray(prev.parts) && prev.parts.every((p: any) => p.functionResponse)) {
+                    prev.parts.push(respPart);
+                    continue;
+                }
+                parts.push(respPart);
             }
 
-            // Map roles
-            // User -> user
-            // Assistant -> model (even if it has tool_calls)
-            // Tool -> function
             let role = 'user';
             if (msg.role === 'assistant') role = 'model';
             if (msg.role === 'tool') role = 'user';
@@ -1172,18 +1229,12 @@ short; the user watches a live action log, so do not narrate every call.`;
         return { contents, systemInstruction };
     }
 
-    // Existing stubs for other providers remain, but we should make sure they
-    // handle (or ignore) images gracefully if they don't support them.
-    // For now, only Gemini and the OpenAI-compatible providers (OpenRouter,
-    // Groq, Mistral, B.AI, OrcaRouter, Z.ai) are fully updated for vision.
-
-    private async callGroq(apiKey: string, model: string, baseUrl: string): Promise<any> {
-        // Groq officially supports vision now with Llama 3.2 11B/90B
-        return this.callOpenRouter(apiKey, model, baseUrl);
+    private async callGroq(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
+        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal);
     }
 
-    private async callMistral(apiKey: string, model: string, baseUrl: string): Promise<any> {
-        return this.callOpenRouter(apiKey, model, baseUrl);
+    private async callMistral(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
+        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal);
     }
 
     /**
@@ -1201,7 +1252,7 @@ short; the user watches a live action log, so do not narrate every call.`;
      * the OpenAI SDK uses) and the omission of OpenRouter's `reasoning` field,
      * which B.AI does not define for this endpoint.
      */
-    private async callBai(apiKey: string, model: string, baseUrl: string): Promise<any> {
+    private async callBai(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
         const response = await axios.post(
             `${this.normalizeBaseUrl(baseUrl, 'https://api.b.ai/v1')}/chat/completions`,
             {
@@ -1211,6 +1262,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 tool_choice: 'auto'
             },
             {
+                signal,
                 headers: {
                     'Authorization': `Bearer ${apiKey}`,
                     'Content-Type': 'application/json'
@@ -1245,7 +1297,7 @@ short; the user watches a live action log, so do not narrate every call.`;
      *   `reasoning_content` on the chat-completion message, already handled by
      *   the shared OpenAI-shape reply parser.
      */
-    private async callOrcaRouter(apiKey: string, model: string, baseUrl: string, reasoningEffort?: string): Promise<any> {
+    private async callOrcaRouter(apiKey: string, model: string, baseUrl: string, reasoningEffort?: string, signal?: AbortSignal): Promise<any> {
         const body: any = {
             model,
             messages: this.buildOpenAiMessages(),
@@ -1261,6 +1313,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             `${this.normalizeBaseUrl(baseUrl, 'https://api.orcarouter.ai/v1')}/chat/completions`,
             body,
             {
+                signal,
                 headers: {
                     'Authorization': `Bearer ${apiKey}`,
                     'Content-Type': 'application/json'
@@ -1303,7 +1356,7 @@ short; the user watches a live action log, so do not narrate every call.`;
      *   https://api.z.ai/api/coding/paas/v4 instead; the Settings field is
      *   free text so both work.
      */
-    private async callZai(apiKey: string, model: string, baseUrl: string, thinking?: string, reasoningEffort?: string): Promise<any> {
+    private async callZai(apiKey: string, model: string, baseUrl: string, thinking?: string, reasoningEffort?: string, signal?: AbortSignal): Promise<any> {
         const body: any = {
             model,
             messages: this.buildOpenAiMessages(),
@@ -1320,6 +1373,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             `${BACKEND_API_URL}/aiproxy/zai/chat/completions?baseUrl=${encodeURIComponent(targetBase)}`,
             body,
             {
+                signal,
                 headers: {
                     'X-Zai-Api-Key': apiKey,
                     'Content-Type': 'application/json'
@@ -1654,10 +1708,11 @@ short; the user watches a live action log, so do not narrate every call.`;
         return DiagramContextBuilder.getDiagramSummary(sheets, sheetName);
     }
 
-    private getDiagramStateJson(scope?: 'active' | 'all'): any {
+    private getDiagramStateJson(scope?: 'active' | 'all' | 'active_sheet' | 'all_sheets'): any {
         const sheets = this.diagramCallbacks?.getSheets() || this.currentSheets;
         const activeSheetId = this.diagramCallbacks?.getActiveSheetId?.() ?? null;
-        const resolvedScope: 'active' | 'all' = scope === 'all' ? 'all' : 'active';
+        const normalized = String(scope || '').toLowerCase();
+        const resolvedScope: 'active' | 'all' = (normalized === 'all' || normalized === 'all_sheets') ? 'all' : 'active';
         return DiagramContextBuilder.getDiagramStateJson(sheets, activeSheetId, resolvedScope);
     }
 
@@ -2722,7 +2777,13 @@ short; the user watches a live action log, so do not narrate every call.`;
 
         if (name === 'get_diagram_state_json' && (result as any).sheets) {
             try {
-                const wantedProps = new Set(['Way', 'Current Rating', 'Voltage', 'Power', 'Phase', 'Type', 'Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily']);
+                const wantedProps = new Set([
+                    'Way', 'Current Rating', 'Voltage', 'Power', 'Power / Sweep', 'Wattage / Spec',
+                    'Capacity', 'Capacity & Stops', 'Lift Type', 'Phase', 'Phase Configuration',
+                    'Bars', 'Tray Size', 'Size / Spec', 'Method', 'Height', 'Arms', 'Loops',
+                    'Type', 'NetId', 'Label', 'Direction', 'Rate', 'Unit', 'GS',
+                    'Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'
+                ]);
                 const out: any = {
                     activeSheetId: (result as any).activeSheetId ?? null,
                     sheetCount: (result as any).sheetCount ?? undefined,
@@ -3049,7 +3110,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     roomId: { type: "string" },
                     purpose: {
                         type: "string",
-                        description: "'wall' for wall-mounted lights (bulb/tube_light), 5A boards, wall_fan, and geysers; 'external_wall' for ac_point and exhaust_fan (boundary walls only); 'beside_door' for switch boards; 'ceiling' for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED ceiling grids use layout_suggest_led_grid."
+                        description: "'wall' for wall-mounted lights (bulb/tube_light), 5A boards, air_circulator, and geysers; 'external_wall' for ac_point and exhaust_fan (boundary walls only); 'beside_door' for switch boards; 'ceiling' for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED ceiling grids use layout_suggest_led_grid."
                     },
                     count: { type: "number", description: "How many positions you need (default 1)" },
                     planId: { type: "string" }

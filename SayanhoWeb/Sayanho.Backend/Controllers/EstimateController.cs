@@ -8,9 +8,20 @@ namespace Sayanho.Backend.Controllers
     [Route("api/[controller]")]
     public class EstimateController : ControllerBase
     {
+        private readonly IWebHostEnvironment _env;
+
+        public EstimateController(IWebHostEnvironment env)
+        {
+            _env = env;
+        }
+
         [HttpPost("test")]
         public async Task<IActionResult> TestDeserialize()
         {
+            if (!_env.IsDevelopment())
+            {
+                return NotFound();
+            }
             try
             {
                 using var reader = new StreamReader(Request.Body);

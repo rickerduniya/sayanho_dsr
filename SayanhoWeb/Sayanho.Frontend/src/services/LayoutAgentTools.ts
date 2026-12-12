@@ -1292,18 +1292,13 @@ export class LayoutAgentTools {
         });
 
         const adopted: Array<{ sldItemId: string; name: string; layoutComponentId: string }> = [];
-        if (adoptable.length > 0) {
-            sldState.takeSnapshot();
-            for (const item of adoptable) {
-                sldState.addItem(item);
-                sldState.removeStagingItem(item.uniqueID);
-                onSheetIds.add(item.uniqueID);
-                adopted.push({
-                    sldItemId: item.uniqueID,
-                    name: item.name,
-                    layoutComponentId: item.properties?.[0]?.['_layoutComponentId'] || ''
-                });
-            }
+        for (const item of adoptable) {
+            onSheetIds.add(item.uniqueID);
+            adopted.push({
+                sldItemId: item.uniqueID,
+                name: item.name,
+                layoutComponentId: item.properties?.[0]?.['_layoutComponentId'] || ''
+            });
         }
 
         // ---------------------------------------------------------------
@@ -1318,11 +1313,17 @@ export class LayoutAgentTools {
             existingSldItemIds: existing
         });
 
-        if (result.items.length > 0) {
+        // Apply adopted + newly generated items & connectors in ONE undo snapshot
+        if (adoptable.length > 0 || result.items.length > 0 || result.connectors.length > 0) {
             sldState.takeSnapshot();
-            for (const item of result.items) {
-                sldState.addItem(item);
+            for (const item of adoptable) {
+                sldState.removeStagingItem(item.uniqueID);
             }
+            const refreshedSheet = sldState.getCurrentSheet() || sheet;
+            sldState.updateSheet({
+                canvasItems: [...refreshedSheet.canvasItems, ...adoptable, ...result.items],
+                storedConnectors: [...refreshedSheet.storedConnectors, ...result.connectors]
+            });
         }
 
         // ---------------------------------------------------------------

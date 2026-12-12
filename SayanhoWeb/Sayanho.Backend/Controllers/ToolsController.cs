@@ -14,7 +14,7 @@ public class ToolsController : ControllerBase
         public double Current { get; set; } = 10;
         public double Length { get; set; } = 10;
         public bool IsThreePhase { get; set; } = false;
-        public double SupplyVoltage { get; set; } = 230;
+        public double? SupplyVoltage { get; set; }
         public double? MaxAllowedPercentage { get; set; }
     }
 
@@ -60,7 +60,7 @@ public class ToolsController : ControllerBase
             );
 
             // Calculate percentage
-            double supplyVoltage = request.SupplyVoltage > 0 ? request.SupplyVoltage : (request.IsThreePhase ? 415.0 : 230.0);
+            double supplyVoltage = request.SupplyVoltage is > 0 ? request.SupplyVoltage.Value : (request.IsThreePhase ? 415.0 : 230.0);
             double voltageDropPercent = (voltageDropVolts / supplyVoltage) * 100;
 
             // Check compliance (default max is 7% or user provided)

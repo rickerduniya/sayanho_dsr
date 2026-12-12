@@ -165,6 +165,7 @@ namespace Sayanho.Core.Logic
             public List<MeasurementEntry> Measurements { get; init; } = new();
             public List<CanvasItem> AllItems { get; init; } = new();
             public List<CpwdRoomAllocationInput>? Rooms { get; init; }
+            public List<string> Warnings { get; init; } = new();
         }
 
         public byte[] GenerateEstimate(CpwdEstimateRequest request)
@@ -175,7 +176,8 @@ namespace Sayanho.Core.Logic
                 prepared.OrderedGroups,
                 prepared.Measurements,
                 prepared.AllItems,
-                prepared.Rooms);
+                prepared.Rooms,
+                prepared.Warnings);
         }
 
         public CpwdEstimateSummary GenerateEstimateSummary(CpwdEstimateRequest request)
@@ -239,9 +241,14 @@ namespace Sayanho.Core.Logic
                 });
             }
 
+            bool isExclusive = string.Equals(options.TaxParityMode, "Dept_TaxExclusive", StringComparison.OrdinalIgnoreCase);
+            double taxAmount = isExclusive ? Math.Round(subTotal * 0.18, 2) : 0;
+            double lwcAmount = isExclusive ? Math.Round((subTotal + taxAmount) * 0.01, 2) : 0;
+            double preContTotal = subTotal + taxAmount + lwcAmount;
+
             double contPct = Math.Max(0, options.ContingencyPercentage);
-            double contAmount = Math.Round(subTotal * (contPct / 100.0), 2);
-            double grandTotal = Math.Round(subTotal + contAmount, 2);
+            double contAmount = Math.Round(preContTotal * (contPct / 100.0), 2);
+            double grandTotal = Math.Round(preContTotal + contAmount, 2);
             double sayTotal = Math.Round(grandTotal, 0, MidpointRounding.AwayFromZero);
 
             var loadRows = BuildLoadAggregation(prepared.AllItems, prepared.Rooms);
@@ -255,6 +262,8 @@ namespace Sayanho.Core.Logic
                 CostIndexFactor = options.CostIndexFactor,
                 ContingencyPercentage = contPct,
                 SubTotal = Math.Round(subTotal, 2),
+                TaxAmount = taxAmount,
+                LwcAmount = lwcAmount,
                 ContingencyAmount = contAmount,
                 GrandTotal = grandTotal,
                 SayTotal = sayTotal,
@@ -264,7 +273,8 @@ namespace Sayanho.Core.Logic
                 TotalConnectedKw = Math.Round(connectedWatts / 1000.0, 2),
                 TotalDiversifiedKw = Math.Round(diversifiedWatts / 1000.0, 2),
                 SubHeads = subHeadSummaries,
-                TopItems = allLines.OrderByDescending(l => l.Amount).Take(15).ToList()
+                TopItems = allLines.OrderByDescending(l => l.Amount).Take(15).ToList(),
+                Warnings = prepared.Warnings
             };
         }
 
@@ -307,13 +317,16 @@ namespace Sayanho.Core.Logic
                 throw new InvalidOperationException("No items or connectors to process.");
             }
 
-            bool hasExplicitEarthing = allItems.Any(i =>
-                string.Equals(i.Name, "Earthing", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(i.Name, "Earthing Station", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(i.Name, "Earth Busbar", StringComparison.OrdinalIgnoreCase));
-
             var boqGroups = new List<BoqGroupItem>();
             var measurements = new List<MeasurementEntry>();
+            var warningSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var warnings = new List<string>();
+
+            void Warn(string msg)
+            {
+                if (!string.IsNullOrWhiteSpace(msg) && warningSet.Add(msg))
+                    warnings.Add(msg);
+            }
 
             void AddBoqLine(
                 string itemName,
@@ -330,7 +343,11 @@ namespace Sayanho.Core.Logic
                 if (dataItem == null || dataItem.Count == 0 || qty <= 0) return;
 
                 double rate = ResolveRateValue(dataItem, options.TaxParityMode);
-                if (rate <= 0) return;
+                if (rate <= 0)
+                {
+                    rate = 0;
+                    Warn($"Market quote / DSR rate missing for '{itemName}' ({locationOrPath}); listed at ₹0.00.");
+                }
 
                 (string SubHead, int Order, int Cols) meta = ItemCatalogMeta.TryGetValue(itemName, out var found)
                     ? found
@@ -344,6 +361,13 @@ namespace Sayanho.Core.Logic
 
                 string gsRef = dataItem.GetValueOrDefault("GS", "").Trim();
                 string source = dataItem.GetValueOrDefault("Source", "").Trim();
+                if (rate <= 0 && string.IsNullOrWhiteSpace(gsRef))
+                    gsRef = "NS (Quote Req.)";
+                if (source.Contains("P3", StringComparison.OrdinalIgnoreCase) ||
+                    source.Contains("Market", StringComparison.OrdinalIgnoreCase))
+                {
+                    Warn($"Non-DSR P3 / Market Rate item used for '{itemName}' ({gsRef}): verify competitive quote.");
+                }
                 bool isDsr2025 = IsDsr2025Item(gsRef, source, dataItem);
 
                 string unit = !string.IsNullOrWhiteSpace(unitOverride)
@@ -431,10 +455,14 @@ namespace Sayanho.Core.Logic
 
                 if (item.Name == "Point Switch Board")
                 {
-                    int points = allConnectors.Count(c => c.SourceItem != null && c.SourceItem.UniqueID == item.UniqueID);
+                    int points = allConnectors.Count(c =>
+                        c.SourceItem != null &&
+                        c.SourceItem.UniqueID == item.UniqueID &&
+                        !c.IsVirtual &&
+                        !IsEarthingConnectorConn(c));
                     int qtyPoints = points > 0 ? points : 1;
                     AddBoqLine(item.Name, props, sheetName, roomLabel, qtyPoints,
-                        unitOverride: qtyPoints <= 1 ? "Point" : "Points",
+                        unitOverride: "Point",
                         alt1: item.AlternativeCompany1, alt2: item.AlternativeCompany2);
 
                     ProcessOnBoardAccessories(item, props, sheetName, roomLabel, AddBoqLine);
@@ -494,15 +522,21 @@ namespace Sayanho.Core.Logic
 
                     if (item.Name is "Main Switch" or "VTPN" or "HTPN" or "SPN DB")
                     {
-                        ProcessDbEndBoxesAndSwitchgear(item, props, sheetName, roomLabel, AddBoqLine);
+                        ProcessDbEndBoxesAndSwitchgear(item, props, sheetName, roomLabel, options.TaxParityMode, Warn, AddBoqLine);
                     }
                     else if (item.Name == "Air Conditioning" && options.IncludeEquipmentSITC)
                     {
                         ProcessAcAccessories(item, sheetName, roomLabel, Math.Max(1.0, ParseFirstDouble(props.GetValueOrDefault("Quantity", "1"), 1.0)), options.TaxParityMode, AddBoqLine);
                     }
-                    else if ((item.Name is "Transformer" or "VCB Panel" or "DG Set") && !hasExplicitEarthing)
+                    else if (item.Name is "Transformer" or "VCB Panel" or "DG Set")
                     {
-                        ProcessSubstationEarthing(item, sheetName, roomLabel, AddBoqLine);
+                        bool hasItemEarthingConn = allConnectors.Any(c =>
+                            IsEarthingConnectorConn(c) &&
+                            (c.SourceItem?.UniqueID == item.UniqueID || c.TargetItem?.UniqueID == item.UniqueID));
+                        if (!hasItemEarthingConn)
+                        {
+                            ProcessSubstationEarthing(item, sheetName, roomLabel, options.TaxParityMode, AddBoqLine);
+                        }
                     }
                 }
             }
@@ -544,9 +578,10 @@ namespace Sayanho.Core.Logic
 
                     // Hydrate Rate/Description if unsized or missing from SyncEngine before estimate
                     var connProps = new Dictionary<string, string>(connector.Properties, StringComparer.OrdinalIgnoreCase);
+                    bool isHv = matType == "Cable" && IsHvCable(connector, connProps);
                     if (!connProps.ContainsKey("Rate") || ParseFirstDouble(connProps["Rate"], 0) <= 0)
                     {
-                        HydrateConnectorFromDatabase(matType, connProps, options.TaxParityMode);
+                        HydrateConnectorFromDatabase(matType, connProps, options.TaxParityMode, isHv, Warn);
                     }
 
                     AddBoqLine(matType, connProps, sheetName, pathLabel, length,
@@ -555,7 +590,7 @@ namespace Sayanho.Core.Logic
 
                     if (matType == "Cable")
                     {
-                        ProcessCableTerminations(connector, connProps, sheetName, pathLabel, options.TaxParityMode, AddBoqLine);
+                        ProcessCableTerminations(connector, connProps, sheetName, pathLabel, options.TaxParityMode, isHv, Warn, AddBoqLine);
                     }
                 }
 
@@ -564,12 +599,14 @@ namespace Sayanho.Core.Logic
                     !string.Equals(connector.MaterialType, "Wiring", StringComparison.OrdinalIgnoreCase))
                 {
                     var layingProps = new Dictionary<string, string>(connector.Laying, StringComparer.OrdinalIgnoreCase);
+                    bool isHv = IsHvCable(connector, connector.Properties);
+                    string layingKey = isHv ? "HV Cable Laying" : "Laying";
                     if (!layingProps.ContainsKey("Rate") || ParseFirstDouble(layingProps["Rate"], 0) <= 0)
                     {
-                        HydrateLayingFromDatabase(layingProps, connector.Properties, options.TaxParityMode);
+                        HydrateLayingFromDatabase(layingProps, connector.Properties, options.TaxParityMode, ref layingKey, Warn);
                     }
 
-                    AddBoqLine("Laying", layingProps, sheetName, pathLabel, length,
+                    AddBoqLine(layingKey, layingProps, sheetName, pathLabel, length,
                         unitOverride: "Meter", lengthMeters: length, phase: phase);
                 }
             }
@@ -586,7 +623,8 @@ namespace Sayanho.Core.Logic
                 OrderedGroups = orderedGroups,
                 Measurements = measurements,
                 AllItems = allItems,
-                Rooms = request.Rooms
+                Rooms = request.Rooms,
+                Warnings = warnings
             };
         }
 
@@ -599,7 +637,8 @@ namespace Sayanho.Core.Logic
             List<BoqGroupItem> orderedGroups,
             List<MeasurementEntry> measurements,
             List<CanvasItem> allItems,
-            List<CpwdRoomAllocationInput>? rooms)
+            List<CpwdRoomAllocationInput>? rooms,
+            List<string> warnings)
         {
             ExcelPackage.LicenseContext = LicenseContext.NonCommercial;
             using var package = new ExcelPackage();
@@ -612,7 +651,7 @@ namespace Sayanho.Core.Logic
             var wsMakes    = package.Workbook.Worksheets.Add("Approved Make List");
 
             var subHeadRanges = PopulateDetailedEstimateSheet(wsEstimate, options, orderedGroups);
-            PopulateAbstractSheet(wsAbstract, options, subHeadRanges, wsEstimate.Name);
+            PopulateAbstractSheet(wsAbstract, options, subHeadRanges, wsEstimate.Name, warnings);
             PopulateMeasurementSheet(wsMeas, options, measurements);
             PopulateAllocationAndLoadSheet(wsLoad, allItems, rooms);
             PopulateApprovedMakeSheet(wsMakes, options, orderedGroups);
@@ -813,10 +852,10 @@ namespace Sayanho.Core.Logic
                 r++;
             }
 
-            // Footer: Total + Add contingency@X% + Grand Total Rs. + Say Rs.
+            // Footer: Sub-Total -> (optional +18% GST & +1% LWC in Dept_TaxExclusive) -> Contingency -> Grand Total -> Say Rs.
             int totalRow = r;
             ws.Cells[totalRow, 2, totalRow, 7].Merge = true;
-            ws.Cells[totalRow, 2].Value = "Total ";
+            ws.Cells[totalRow, 2].Value = isExclusive ? "Total (Excl. Tax) " : "Total ";
             ws.Cells[totalRow, 2].Style.Font.Bold = true;
             ws.Cells[totalRow, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
             ws.Cells[totalRow, 8].Formula = subTotalRows.Count > 0
@@ -827,12 +866,33 @@ namespace Sayanho.Core.Logic
             ApplyGridBorder(ws.Cells[totalRow, 1, totalRow, 8]);
             r++;
 
+            int taxBaseEndRow = totalRow;
+            if (isExclusive)
+            {
+                int gstRow = r++;
+                ws.Cells[gstRow, 2, gstRow, 7].Merge = true;
+                ws.Cells[gstRow, 2].Value = "Add GST @ 18% ";
+                ws.Cells[gstRow, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+                ws.Cells[gstRow, 8].Formula = $"H{totalRow}*0.18";
+                ws.Cells[gstRow, 8].Style.Numberformat.Format = currencyFmt;
+                ApplyGridBorder(ws.Cells[gstRow, 1, gstRow, 8]);
+
+                int lwcRow = r++;
+                ws.Cells[lwcRow, 2, lwcRow, 7].Merge = true;
+                ws.Cells[lwcRow, 2].Value = "Add Labour Welfare Cess @ 1% (on Cost + GST) ";
+                ws.Cells[lwcRow, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+                ws.Cells[lwcRow, 8].Formula = $"(H{totalRow}+H{gstRow})*0.01";
+                ws.Cells[lwcRow, 8].Style.Numberformat.Format = currencyFmt;
+                ApplyGridBorder(ws.Cells[lwcRow, 1, lwcRow, 8]);
+                taxBaseEndRow = lwcRow;
+            }
+
             int contRow = r;
             double contPct = Math.Max(0, options.ContingencyPercentage);
             ws.Cells[contRow, 2, contRow, 7].Merge = true;
             ws.Cells[contRow, 2].Value = $"Add contingency@{contPct:0.##}% ";
             ws.Cells[contRow, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
-            ws.Cells[contRow, 8].Formula = $"H{totalRow}*{contPct / 100.0:0.####}";
+            ws.Cells[contRow, 8].Formula = $"SUM(H{totalRow}:H{taxBaseEndRow})*{contPct / 100.0:0.####}";
             ws.Cells[contRow, 8].Style.Numberformat.Format = currencyFmt;
             ApplyGridBorder(ws.Cells[contRow, 1, contRow, 8]);
             r++;
@@ -916,6 +976,11 @@ namespace Sayanho.Core.Logic
             ws.Cells[r, 5].Style.Numberformat.Format = currencyFmt;
             ws.Cells[r, 5].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
             ws.Cells[r, 5].Style.Font.Size = 9;
+            if (sub.BasicRate <= 0)
+            {
+                ws.Cells[r, 5].Style.Fill.PatternType = ExcelFillStyle.Solid;
+                ws.Cells[r, 5].Style.Fill.BackgroundColor.SetColor(Color.FromArgb(255, 243, 205));
+            }
 
             // Only DSR 2025 (P1) items receive regional Cost Index; Dept SoR 2026 & NS keep F blank / 1.0 parity
             if (sub.IsDsr2025)
@@ -951,7 +1016,8 @@ namespace Sayanho.Core.Logic
             ExcelWorksheet ws,
             CpwdEstimateOptions options,
             List<SubHeadRowRange> subHeadRanges,
-            string estimateSheetName)
+            string estimateSheetName,
+            List<string> warnings)
         {
             ws.Cells.Style.Font.Name = "Times New Roman";
             ws.Cells.Style.Font.Size = 10;
@@ -1039,11 +1105,32 @@ namespace Sayanho.Core.Logic
             ApplyGridBorder(ws.Cells[totalRow, 1, totalRow, 5]);
             r++;
 
+            bool isExclusiveAbs = string.Equals(options.TaxParityMode, "Dept_TaxExclusive", StringComparison.OrdinalIgnoreCase);
+            int taxEndRowAbs = totalRow;
+            if (isExclusiveAbs)
+            {
+                ws.Cells[r, 2, r, 3].Merge = true;
+                ws.Cells[r, 2].Value = "Add GST @ 18%";
+                ws.Cells[r, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+                ws.Cells[r, 4].Formula = $"D{totalRow}*0.18";
+                ws.Cells[r, 4].Style.Numberformat.Format = currencyFmt;
+                ApplyGridBorder(ws.Cells[r, 1, r, 5]);
+                int gstRowAbs = r++;
+
+                ws.Cells[r, 2, r, 3].Merge = true;
+                ws.Cells[r, 2].Value = "Add Labour Welfare Cess @ 1% (on Cost + GST)";
+                ws.Cells[r, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
+                ws.Cells[r, 4].Formula = $"(D{totalRow}+D{gstRowAbs})*0.01";
+                ws.Cells[r, 4].Style.Numberformat.Format = currencyFmt;
+                ApplyGridBorder(ws.Cells[r, 1, r, 5]);
+                taxEndRowAbs = r++;
+            }
+
             double contPct = Math.Max(0, options.ContingencyPercentage);
             ws.Cells[r, 2, r, 3].Merge = true;
             ws.Cells[r, 2].Value = $"Add Contingencies @ {contPct:0.##}% (CPWD Works Manual)";
             ws.Cells[r, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
-            ws.Cells[r, 4].Formula = $"D{totalRow}*{contPct / 100.0:0.####}";
+            ws.Cells[r, 4].Formula = $"SUM(D{totalRow}:D{taxEndRowAbs})*{contPct / 100.0:0.####}";
             ws.Cells[r, 4].Style.Numberformat.Format = currencyFmt;
             ApplyGridBorder(ws.Cells[r, 1, r, 5]);
             int contRow = r++;
@@ -1052,7 +1139,7 @@ namespace Sayanho.Core.Logic
             ws.Cells[r, 2].Value = "Grand Total (Rs.)";
             ws.Cells[r, 2].Style.Font.Bold = true;
             ws.Cells[r, 2].Style.HorizontalAlignment = ExcelHorizontalAlignment.Right;
-            ws.Cells[r, 4].Formula = $"D{totalRow}+D{contRow}";
+            ws.Cells[r, 4].Formula = $"SUM(D{totalRow}:D{contRow})";
             ws.Cells[r, 4].Style.Font.Bold = true;
             ws.Cells[r, 4].Style.Numberformat.Format = currencyFmt;
             ApplyGridBorder(ws.Cells[r, 1, r, 5]);
@@ -1068,6 +1155,27 @@ namespace Sayanho.Core.Logic
             ws.Cells[r, 1, r, 5].Style.Fill.PatternType = ExcelFillStyle.Solid;
             ws.Cells[r, 1, r, 5].Style.Fill.BackgroundColor.SetColor(Color.FromArgb(235, 241, 248));
             ApplyGridBorder(ws.Cells[r, 1, r, 5]);
+
+            if (warnings != null && warnings.Count > 0)
+            {
+                r += 2;
+                ws.Cells[r, 1, r, 5].Merge = true;
+                ws.Cells[r, 1].Value = "BOQ Audit Warnings & Verification Notes:";
+                ws.Cells[r, 1].Style.Font.Bold = true;
+                ws.Cells[r, 1].Style.Fill.PatternType = ExcelFillStyle.Solid;
+                ws.Cells[r, 1].Style.Fill.BackgroundColor.SetColor(Color.FromArgb(255, 243, 205));
+                ApplyGridBorder(ws.Cells[r, 1, r, 5]);
+                r++;
+                foreach (var w in warnings)
+                {
+                    ws.Cells[r, 1, r, 5].Merge = true;
+                    ws.Cells[r, 1].Value = $"- {w}";
+                    ws.Cells[r, 1].Style.Font.Size = 9;
+                    ws.Cells[r, 1].Style.WrapText = true;
+                    ApplyGridBorder(ws.Cells[r, 1, r, 5]);
+                    r++;
+                }
+            }
 
             ws.Column(1).Width = 12;
             ws.Column(2).Width = 64;
@@ -1495,14 +1603,23 @@ namespace Sayanho.Core.Logic
             double rate = ParseFirstDouble(props.GetValueOrDefault("Rate", ""), 0);
             if (rate <= 0) return 0;
 
-            // If old item serialized Dept. SoR 2026 P2 base rate without Rate_Incl_Tax, apply 1.1918 CPWD parity
             string gs = props.GetValueOrDefault("GS", "");
+            string source = props.GetValueOrDefault("Source", "");
             string tb = props.GetValueOrDefault("Tax Basis", "");
+            // If old item serialized Dept. SoR 2026 P2 base rate without Rate_Incl_Tax, apply 1.1918 CPWD parity
             if (!useExclusive &&
                 (gs.Contains("Dept. SoR", StringComparison.OrdinalIgnoreCase) || tb.Contains("Excl", StringComparison.OrdinalIgnoreCase)) &&
                 !props.ContainsKey("Rate_Incl_Tax"))
             {
                 rate = Math.Round(rate * 1.1918, 2);
+            }
+            // If Dept_TaxExclusive requested on an old P1 DSR item lacking precomputed Rate_Excl_Tax, strip embedded 18% GST + 1% LWC
+            else if (useExclusive &&
+                IsDsr2025Item(gs, source, props) &&
+                !props.ContainsKey("Rate_Excl_Tax") &&
+                !tb.Contains("Excl", StringComparison.OrdinalIgnoreCase))
+            {
+                rate = Math.Round(rate / 1.1918, 2);
             }
             return rate;
         }
@@ -1588,14 +1705,52 @@ namespace Sayanho.Core.Logic
             }
         }
 
-        private static void ProcessDbEndBoxesAndSwitchgear(CanvasItem item, Dictionary<string, string> props, string sheetName, string roomLabel, BoqAdder add)
+        private static bool IsEarthingConnectorConn(Connector connector)
+        {
+            if (connector == null) return false;
+            if (string.Equals(connector.MaterialType, "Earthing", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(connector.SourcePointKey) && connector.SourcePointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!string.IsNullOrEmpty(connector.TargetPointKey) && connector.TargetPointKey.StartsWith("earth", StringComparison.OrdinalIgnoreCase)) return true;
+            if (connector.SourceItem?.Name is "Earthing" or "Earthing Station" or "Earth Busbar") return true;
+            if (connector.TargetItem?.Name is "Earthing" or "Earthing Station" or "Earth Busbar") return true;
+            return false;
+        }
+
+        private static bool IsHvCable(Connector? connector, Dictionary<string, string>? props)
+        {
+            string vg = props?.GetValueOrDefault("Voltage Grade", "") ?? "";
+            if (vg.Contains("11", StringComparison.OrdinalIgnoreCase) ||
+                vg.Contains("33", StringComparison.OrdinalIgnoreCase) ||
+                vg.Contains("HT", StringComparison.OrdinalIgnoreCase) ||
+                vg.Contains("HV", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            if (connector?.SourceItem?.Name == "VCB Panel")
+                return true;
+            if (connector?.TargetItem?.Name == "Transformer" &&
+                !string.Equals(connector.SourceItem?.Name, "LT Cubical Panel", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static void ProcessDbEndBoxesAndSwitchgear(
+            CanvasItem item,
+            Dictionary<string, string> props,
+            string sheetName,
+            string roomLabel,
+            string taxParityMode,
+            Action<string> warn,
+            BoqAdder add)
         {
             if (item.Accessories != null && item.Accessories.Count > 0)
             {
                 var acc0 = item.Accessories[0];
                 if (string.Equals(acc0.GetValueOrDefault("endbox_required", ""), "true", StringComparison.OrdinalIgnoreCase))
                 {
-                    double qty = ParseFirstDouble(acc0.GetValueOrDefault("number_of_endbox", "1"), 1.0);
+                    double qty = ParseFirstDouble(acc0.GetValueOrDefault("number_of_endbox", "2"), 2.0);
                     string endboxType = item.Name switch
                     {
                         "Main Switch" => "End box for TPN SFU",
@@ -1605,16 +1760,36 @@ namespace Sayanho.Core.Logic
                         _ => "End box for SPN DB"
                     };
 
-                    Dictionary<string, string>? endboxRow = item.Accessories.Count > 1 ? item.Accessories[1] : null;
-                    if (endboxRow == null || !endboxRow.ContainsKey("Rate"))
+                    // Scan all Accessories entries (including index 0) rather than hardcoding index 1
+                    Dictionary<string, string>? endboxRow = item.Accessories.FirstOrDefault(a =>
+                        a != null &&
+                        (ParseFirstDouble(a.GetValueOrDefault("Rate", ""), 0) > 0 ||
+                         ParseFirstDouble(a.GetValueOrDefault("Rate_Incl_Tax", ""), 0) > 0 ||
+                         ParseFirstDouble(a.GetValueOrDefault("Rate_Excl_Tax", ""), 0) > 0));
+
+                    if (endboxRow == null)
                     {
-                        var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase(endboxType, 2).Properties;
-                        string wayDigits = new string(props.GetValueOrDefault("Way", "").Where(char.IsDigit).ToArray());
-                        endboxRow = dbRows.FirstOrDefault(r =>
+                        var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase(endboxType, 2, taxParityMode).Properties;
+                        int targetWay = (int)ParseFirstDouble(props.GetValueOrDefault("Way", ""), 0);
+                        int plusNWay = 0;
+                        var mPlus = Regex.Match(props.GetValueOrDefault("Way", ""), @"\(\s*2\s*\+\s*(\d+)\s*\)");
+                        if (mPlus.Success) plusNWay = (int)ParseFirstDouble(mPlus.Groups[1].Value, 0);
+
+                        if (targetWay > 0)
                         {
-                            string dbWayDigits = new string(r.GetValueOrDefault("Way", "").Where(char.IsDigit).ToArray());
-                            return !string.IsNullOrEmpty(wayDigits) && dbWayDigits.StartsWith(wayDigits, StringComparison.Ordinal);
-                        }) ?? dbRows.FirstOrDefault();
+                            endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == targetWay);
+                            if (endboxRow == null && plusNWay > 0)
+                                endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == (2 + plusNWay));
+                            endboxRow ??= dbRows
+                                .Where(r => ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) >= targetWay)
+                                .OrderBy(r => ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0))
+                                .FirstOrDefault();
+                        }
+                        if (endboxRow == null && dbRows.Count > 0)
+                        {
+                            endboxRow = dbRows.FirstOrDefault();
+                            warn($"Fallback End Box row selected for '{item.Name}' Way='{props.GetValueOrDefault("Way", "")}'.");
+                        }
                     }
                     if (endboxRow != null)
                     {
@@ -1735,7 +1910,7 @@ namespace Sayanho.Core.Logic
             }
         }
 
-        private static void ProcessSubstationEarthing(CanvasItem item, string sheetName, string roomLabel, BoqAdder add)
+        private static void ProcessSubstationEarthing(CanvasItem item, string sheetName, string roomLabel, string taxParityMode, BoqAdder add)
         {
             if (item.Accessories == null || item.Accessories.Count == 0) return;
             var acc = item.Accessories[0];
@@ -1745,7 +1920,7 @@ namespace Sayanho.Core.Logic
             if (totalPits <= 0) return;
 
             string desiredType = acc.GetValueOrDefault("earthing_type", "Copper Plate (With Charcoal & Salt)");
-            var earthingRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Earthing", 2).Properties;
+            var earthingRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Earthing", 2, taxParityMode).Properties;
             var matched = earthingRows.FirstOrDefault(r =>
                               r.GetValueOrDefault("Type", "").Contains(desiredType, StringComparison.OrdinalIgnoreCase))
                           ?? earthingRows.FirstOrDefault();
@@ -1756,7 +1931,12 @@ namespace Sayanho.Core.Logic
             }
         }
 
-        private static void HydrateConnectorFromDatabase(string matType, Dictionary<string, string> props, string taxParityMode)
+        private static void HydrateConnectorFromDatabase(
+            string matType,
+            Dictionary<string, string> props,
+            string taxParityMode,
+            bool isHv,
+            Action<string> warn)
         {
             var rows = DatabaseLoader.LoadDefaultPropertiesFromDatabase(matType, 2, taxParityMode).Properties;
             if (rows.Count == 0) return;
@@ -1767,11 +1947,23 @@ namespace Sayanho.Core.Logic
                 string size = props.GetValueOrDefault("Size", "");
                 string core = props.GetValueOrDefault("Core", "");
                 string cond = props.GetValueOrDefault("Conductor", "");
-                match = rows.FirstOrDefault(r =>
+                string vg = props.GetValueOrDefault("Voltage Grade", isHv ? "11 kV" : "");
+                var pool = isHv
+                    ? rows.Where(r => r.GetValueOrDefault("Voltage Grade", "").Contains("11", StringComparison.OrdinalIgnoreCase) ||
+                                      r.GetValueOrDefault("Voltage Grade", "").Contains("33", StringComparison.OrdinalIgnoreCase)).ToList()
+                    : rows;
+                if (pool.Count == 0) pool = rows;
+
+                match = pool.FirstOrDefault(r =>
                     (string.IsNullOrEmpty(size) || string.Equals(r.GetValueOrDefault("Size", "").Trim(), size.Trim(), StringComparison.OrdinalIgnoreCase)) &&
                     (string.IsNullOrEmpty(core) || string.Equals(r.GetValueOrDefault("Core", "").Trim(), core.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                    (string.IsNullOrEmpty(cond) || string.Equals(r.GetValueOrDefault("Conductor", "").Trim(), cond.Trim(), StringComparison.OrdinalIgnoreCase)))
-                    ?? rows.FirstOrDefault();
+                    (string.IsNullOrEmpty(cond) || string.Equals(r.GetValueOrDefault("Conductor", "").Trim(), cond.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                    (string.IsNullOrEmpty(vg) || r.GetValueOrDefault("Voltage Grade", "").Contains(vg.Contains("33") ? "33" : (isHv ? "11" : ""), StringComparison.OrdinalIgnoreCase)));
+                if (match == null)
+                {
+                    match = pool.FirstOrDefault();
+                    warn($"Cable '{cond} {core} {size}' fell back to generic DB row during BOQ rate hydration.");
+                }
             }
             else if (matType == "Earthing")
             {
@@ -1788,16 +1980,24 @@ namespace Sayanho.Core.Logic
                             (string.IsNullOrEmpty(reqSpec) || string.Equals(r.GetValueOrDefault("Size / Spec", "").Trim(), reqSpec.Trim(), StringComparison.OrdinalIgnoreCase)))
                         ?? pool.FirstOrDefault(r =>
                             !string.IsNullOrEmpty(reqSpec) &&
-                            r.GetValueOrDefault("Size / Spec", "").Contains(reqSpec.Trim(), StringComparison.OrdinalIgnoreCase))
-                        ?? pool.FirstOrDefault();
+                            r.GetValueOrDefault("Size / Spec", "").Contains(reqSpec.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match == null)
+                {
+                    match = pool.FirstOrDefault();
+                    warn($"Earthing conductor '{reqType} {reqSpec}' fell back to default DB row during BOQ hydration.");
+                }
             }
             else
             {
                 string condSize = props.GetValueOrDefault("Conductor Size", "");
                 match = rows.FirstOrDefault(r =>
                     !string.IsNullOrEmpty(condSize) &&
-                    string.Equals(r.GetValueOrDefault("Conductor Size", "").Trim(), condSize.Trim(), StringComparison.OrdinalIgnoreCase))
-                    ?? rows.FirstOrDefault();
+                    string.Equals(r.GetValueOrDefault("Conductor Size", "").Trim(), condSize.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match == null)
+                {
+                    match = rows.FirstOrDefault();
+                    warn($"Wiring '{condSize}' fell back to default DB row during BOQ hydration.");
+                }
             }
 
             if (match != null)
@@ -1810,12 +2010,36 @@ namespace Sayanho.Core.Logic
             }
         }
 
-        private static void HydrateLayingFromDatabase(Dictionary<string, string> layingProps, Dictionary<string, string>? cableProps, string taxParityMode)
+        private static void HydrateLayingFromDatabase(
+            Dictionary<string, string> layingProps,
+            Dictionary<string, string>? cableProps,
+            string taxParityMode,
+            ref string layingKey,
+            Action<string> warn)
         {
+            string method = layingProps.GetValueOrDefault("Method", "");
+            if (layingKey == "HV Cable Laying")
+            {
+                var hvRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("HV Cable Laying", 2, taxParityMode).Properties;
+                if (hvRows.Count > 0)
+                {
+                    var hvMatch = hvRows.FirstOrDefault(r =>
+                        string.IsNullOrEmpty(method) ||
+                        r.GetValueOrDefault("Method", "").Contains(method, StringComparison.OrdinalIgnoreCase) ||
+                        r.GetValueOrDefault("Description", "").Contains(method, StringComparison.OrdinalIgnoreCase))
+                        ?? hvRows.FirstOrDefault();
+                    if (hvMatch != null)
+                    {
+                        foreach (var kv in hvMatch) layingProps[kv.Key] = kv.Value;
+                        return;
+                    }
+                }
+                layingKey = "Laying";
+            }
+
             var rows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Laying", 2, taxParityMode).Properties;
             if (rows.Count == 0) return;
 
-            string method = layingProps.GetValueOrDefault("Method", "");
             double sizeSqmm = ParseFirstDouble(cableProps?.GetValueOrDefault("Size", "0") ?? "0", 0);
             string bracket = sizeSqmm <= 35 ? "Upto 35"
                 : sizeSqmm <= 95 ? "Above 35 and upto 95"
@@ -1826,8 +2050,12 @@ namespace Sayanho.Core.Logic
                             (string.IsNullOrEmpty(method) || r.GetValueOrDefault("Method", "").Contains(method, StringComparison.OrdinalIgnoreCase)) &&
                             r.GetValueOrDefault("Size", "").Contains(bracket, StringComparison.OrdinalIgnoreCase))
                         ?? rows.FirstOrDefault(r =>
-                            string.IsNullOrEmpty(method) || r.GetValueOrDefault("Method", "").Contains(method, StringComparison.OrdinalIgnoreCase))
-                        ?? rows.FirstOrDefault();
+                            string.IsNullOrEmpty(method) || r.GetValueOrDefault("Method", "").Contains(method, StringComparison.OrdinalIgnoreCase));
+            if (match == null)
+            {
+                match = rows.FirstOrDefault();
+                warn($"Laying '{method}' for {sizeSqmm} sq.mm fell back to default DB row.");
+            }
 
             if (match != null)
             {
@@ -1842,6 +2070,8 @@ namespace Sayanho.Core.Logic
             string sheetName,
             string pathLabel,
             string taxParityMode,
+            bool isHv,
+            Action<string> warn,
             BoqAdder add)
         {
             if (connector.Accessories == null || connector.Accessories.Count == 0) return;
@@ -1860,6 +2090,30 @@ namespace Sayanho.Core.Logic
             string coreDigits = new string(core.Where(char.IsDigit).ToArray());
             bool wantOutdoor = acc0.GetValueOrDefault("finishing_method", "").Contains("Outdoor", StringComparison.OrdinalIgnoreCase);
 
+            if (isHv)
+            {
+                var hvTermRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("HV Cable Termination", 2, taxParityMode).Properties;
+                if (hvTermRows.Count > 0)
+                {
+                    var hvPool = hvTermRows.Where(r =>
+                        wantOutdoor
+                            ? r.GetValueOrDefault("Description", "").Contains("Outdoor", StringComparison.OrdinalIgnoreCase)
+                            : r.GetValueOrDefault("Description", "").Contains("Indoor", StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (hvPool.Count == 0) hvPool = hvTermRows;
+                    var hvMatched = hvPool.FirstOrDefault(r =>
+                        sizeNum <= 0 ||
+                        Math.Abs(ParseFirstDouble(r.GetValueOrDefault("Size", "0"), 0) - sizeNum) < 5)
+                        ?? hvPool.FirstOrDefault();
+                    if (hvMatched != null)
+                    {
+                        add("HV Cable Termination", hvMatched, sheetName, $"{pathLabel} (HV Termination)", qty,
+                            unitOverride: "Each", alt1: connector.AlternativeCompany1, alt2: connector.AlternativeCompany2);
+                        return;
+                    }
+                }
+                warn($"HV termination row missing for {sizeNum} sq.mm on '{pathLabel}'; falling back to LT termination table.");
+            }
+
             // CPWD DSR Ch. 11 (Sheet 20: prefer 11.1 Indoor Brass Gland + Crimping Lugs unless Outdoor specified)
             var termRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Cable End Termination", 2, taxParityMode).Properties;
             var methodFiltered = termRows.Where(r =>
@@ -1874,8 +2128,12 @@ namespace Sayanho.Core.Logic
                 double rs = ParseFirstDouble(r.GetValueOrDefault("Size", "0"), 0);
                 return (string.IsNullOrEmpty(coreDigits) || rc.Contains(coreDigits, StringComparison.OrdinalIgnoreCase)) &&
                        Math.Abs(rs - sizeNum) < 0.1;
-            }) ?? methodFiltered.FirstOrDefault(r => Math.Abs(ParseFirstDouble(r.GetValueOrDefault("Size", "0"), 0) - sizeNum) < 0.1)
-              ?? methodFiltered.FirstOrDefault();
+            }) ?? methodFiltered.FirstOrDefault(r => Math.Abs(ParseFirstDouble(r.GetValueOrDefault("Size", "0"), 0) - sizeNum) < 0.1);
+            if (matched == null)
+            {
+                matched = methodFiltered.FirstOrDefault();
+                warn($"Cable termination '{core} {sizeNum} sq.mm' fell back to generic DB row on '{pathLabel}'.");
+            }
 
             if (matched != null)
             {
@@ -1896,7 +2154,7 @@ namespace Sayanho.Core.Logic
             List<CanvasItem> allItems,
             List<CpwdRoomAllocationInput>? rooms)
         {
-            var dict = new Dictionary<string, LoadAggregateRow>(StringComparer.OrdinalIgnoreCase);
+            var dict = new Dictionary<string, (string BaseName, LoadAggregateRow Row)>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var item in allItems)
             {
@@ -1904,7 +2162,9 @@ namespace Sayanho.Core.Logic
                 var props = item.Properties?.FirstOrDefault();
                 if (props == null) continue;
 
-                double watts = ParseFirstDouble(props.GetValueOrDefault("Power", ""), 0);
+                double watts = NetworkAnalyzer.IsLoadEquipment(item) && NetworkAnalyzer.TryParseLoadWatts(item, out double parsedW)
+                    ? parsedW
+                    : 0;
                 if (watts <= 0 && !LoadPointNames.Contains(item.Name)) continue;
                 if (watts <= 0) watts = InferDefaultLoadWatts(item.Name, props);
                 if (watts <= 0) continue;
@@ -1912,42 +2172,62 @@ namespace Sayanho.Core.Logic
                 double qty = ParseFirstDouble(props.GetValueOrDefault("Quantity", "1"), 1);
                 if (qty <= 0) qty = 1;
 
-                string cat = item.Name;
-                if (!dict.TryGetValue(cat, out var agg))
+                string key = $"{item.Name}||{Math.Round(watts, 1)}";
+                if (!dict.TryGetValue(key, out var entry))
                 {
-                    agg = new LoadAggregateRow
+                    entry = (item.Name, new LoadAggregateRow
                     {
-                        Category = cat,
+                        Category = item.Name,
                         WattsPerUnit = watts,
-                        DemandFactor = ApplicationSettings.GetDiversificationFactor(cat)
-                    };
-                    dict[cat] = agg;
+                        DemandFactor = ApplicationSettings.GetDiversificationFactor(item.Name)
+                    });
+                    dict[key] = entry;
                 }
-                agg.Qty += (int)Math.Ceiling(qty);
+                entry.Row.Qty += (int)Math.Ceiling(qty);
             }
 
+            // Disambiguate category names when multiple distinct wattages exist for the same item name (e.g. 9W vs 150W LED Light)
+            var multiVariantNames = dict.Values
+                .GroupBy(v => v.BaseName, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1)
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var rows = dict.Values.Select(v => multiVariantNames.Contains(v.BaseName)
+                ? new LoadAggregateRow
+                {
+                    Category = $"{v.BaseName} ({v.Row.WattsPerUnit:0.#}W)",
+                    Qty = v.Row.Qty,
+                    WattsPerUnit = v.Row.WattsPerUnit,
+                    DemandFactor = v.Row.DemandFactor
+                }
+                : v.Row).ToList();
+
             // If SLD items had no load fixtures directly placed, fall back to Layout Room components
-            if (dict.Count == 0 && rooms != null)
+            if (rows.Count == 0 && rooms != null)
             {
+                var roomDict = new Dictionary<string, LoadAggregateRow>(StringComparer.OrdinalIgnoreCase);
                 foreach (var comp in rooms.SelectMany(rm => rm.Components))
                 {
                     if (comp.Count <= 0 || comp.Wattage <= 0) continue;
-                    string cat = string.IsNullOrWhiteSpace(comp.Name) ? comp.Type : comp.Name;
-                    if (!dict.TryGetValue(cat, out var agg))
+                    string baseName = string.IsNullOrWhiteSpace(comp.Name) ? comp.Type : comp.Name;
+                    string key = $"{baseName}||{Math.Round(comp.Wattage, 1)}";
+                    if (!roomDict.TryGetValue(key, out var agg))
                     {
                         agg = new LoadAggregateRow
                         {
-                            Category = cat,
+                            Category = baseName,
                             WattsPerUnit = comp.Wattage,
-                            DemandFactor = ApplicationSettings.GetDiversificationFactor(cat)
+                            DemandFactor = ApplicationSettings.GetDiversificationFactor(baseName)
                         };
-                        dict[cat] = agg;
+                        roomDict[key] = agg;
                     }
                     agg.Qty += comp.Count;
                 }
+                rows.AddRange(roomDict.Values);
             }
 
-            return dict.Values.OrderBy(v => v.Category).ToList();
+            return rows.OrderBy(v => v.Category).ToList();
         }
 
         private static double InferDefaultLoadWatts(string itemName, Dictionary<string, string> props)
@@ -1955,7 +2235,7 @@ namespace Sayanho.Core.Logic
             if (itemName == "LED Light")
             {
                 double w = ParseFirstDouble(props.GetValueOrDefault("Wattage / Spec", ""), 0);
-                return w > 0 ? w : 36;
+                return w > 0 ? w : 18;
             }
             if (itemName is "Ceiling Fan" or "Exhaust Fan" or "Wall Fan" or "Pedestal Fan" or "Fans (AC, Exhaust, Circulator)")
             {
@@ -1965,15 +2245,16 @@ namespace Sayanho.Core.Logic
             return itemName switch
             {
                 "BLDC Fan" => 35,
-                "Fans (AC, Exhaust, Circulator)" or "Ceiling Fan" => 52,
+                "Fans (AC, Exhaust, Circulator)" => 52,
+                "Ceiling Fan" => 38,
                 "Wall Fan" => 85,
                 "Pedestal Fan" => 75,
                 "Exhaust Fan" => 40,
-                "Air Conditioning" or "Split AC" or "AC Point" => 2000,
+                "Air Conditioning" or "Split AC" or "AC Point" => 1600,
                 "Geyser Point" or "Geyser" => 2000,
                 "Power & Industrial Socket" => 1500,
                 "Point Switch Board" => 0,
-                "Call Bell" => 15,
+                "Call Bell" => 5,
                 "Lifts" => props.GetValueOrDefault("Lift Type", "").Contains("Goods", StringComparison.OrdinalIgnoreCase) ? 15000 : 11000,
                 _ => 60
             };

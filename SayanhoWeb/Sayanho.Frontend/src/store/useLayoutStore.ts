@@ -1271,7 +1271,7 @@ export const useLayoutStore = create<LayoutStoreState>((set, get) => ({
                 floorPlans: state.floorPlans,
                 stagingComponents: state.stagingComponents,
                 placedStagingComponentIds: Array.from(state.placedStagingComponentIds)
-            })],
+            })].slice(-MAX_HISTORY),
             selectedElementIds: [],
             stagingComponents: previous.stagingComponents ?? state.stagingComponents,
             placedStagingComponentIds: new Set(previous.placedStagingComponentIds ?? Array.from(state.placedStagingComponentIds))

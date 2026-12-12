@@ -171,113 +171,113 @@ namespace Sayanho.Backend.Controllers
             switch (name)
             {
                 case "Source":
-                    points.Add("Out", new System.Drawing.Point(30, 60));
+                    points.Add("out", new System.Drawing.Point(30, 60));
                     break;
                 case "DG Set":
-                    points.Add("Out", new System.Drawing.Point(70, 120));
+                    points.Add("out", new System.Drawing.Point(70, 120));
                     points.Add("earth_left", new System.Drawing.Point(0, 60));
                     points.Add("earth_right", new System.Drawing.Point(140, 60));
                     points.Add("earth_neutral", new System.Drawing.Point(140, 92));
                     break;
                 case "APFC Panel":
-                    points.Add("In", new System.Drawing.Point(60, 0));
+                    points.Add("in", new System.Drawing.Point(60, 0));
                     points.Add("earth_left", new System.Drawing.Point(0, 50));
                     points.Add("earth_right", new System.Drawing.Point(120, 50));
                     break;
                 case "UPS":
-                    points.Add("In", new System.Drawing.Point(60, 0));
-                    points.Add("Out", new System.Drawing.Point(60, 100));
+                    points.Add("in", new System.Drawing.Point(60, 0));
+                    points.Add("out", new System.Drawing.Point(60, 100));
                     points.Add("earth_left", new System.Drawing.Point(0, 50));
                     points.Add("earth_right", new System.Drawing.Point(120, 50));
                     break;
                 case "Lifts":
-                    points.Add("In", new System.Drawing.Point(55, 0));
+                    points.Add("in", new System.Drawing.Point(55, 0));
                     break;
                 case "Pole Erection":
-                    points.Add("In", new System.Drawing.Point(40, 0));
-                    points.Add("Out", new System.Drawing.Point(40, 120));
+                    points.Add("in", new System.Drawing.Point(40, 0));
+                    points.Add("out", new System.Drawing.Point(40, 120));
                     break;
                 case "Cable Tray":
-                    points.Add("In", new System.Drawing.Point(60, 0));
-                    points.Add("Out", new System.Drawing.Point(60, 80));
+                    points.Add("in", new System.Drawing.Point(60, 0));
+                    points.Add("out", new System.Drawing.Point(60, 80));
                     break;
                 case "Wall Fan":
-                    points.Add("In", new System.Drawing.Point(40, 0));
+                    points.Add("in", new System.Drawing.Point(40, 0));
                     break;
                 case "Pedestal Fan":
-                    points.Add("In", new System.Drawing.Point(40, 0));
+                    points.Add("in", new System.Drawing.Point(40, 0));
                     break;
                 case "Ceiling Fan":
                 case "Exhaust Fan":
                 case "BLDC Fan":
-                    points.Add("In", new System.Drawing.Point(30, 0));
+                    points.Add("in", new System.Drawing.Point(30, 0));
                     break;
                 case "Lightning Conductor":
-                    points.Add("In", new System.Drawing.Point(40, 0));
-                    points.Add("Out", new System.Drawing.Point(40, 100));
+                    points.Add("in", new System.Drawing.Point(40, 0));
+                    points.Add("out", new System.Drawing.Point(40, 100));
                     break;
                 case "VCB Panel":
-                    points.Add("In", new System.Drawing.Point(70, 0));
-                    points.Add("Out1", new System.Drawing.Point(40, 140));
-                    points.Add("Out2", new System.Drawing.Point(100, 140));
+                    points.Add("in", new System.Drawing.Point(70, 0));
+                    points.Add("out1", new System.Drawing.Point(40, 140));
+                    points.Add("out2", new System.Drawing.Point(100, 140));
                     points.Add("earth_left", new System.Drawing.Point(0, 70));
                     points.Add("earth_right", new System.Drawing.Point(140, 70));
                     break;
                 case "Transformer":
-                    points.Add("In", new System.Drawing.Point(70, 0));
-                    points.Add("Out", new System.Drawing.Point(70, 140));
+                    points.Add("in", new System.Drawing.Point(70, 0));
+                    points.Add("out", new System.Drawing.Point(70, 140));
                     points.Add("earth_left", new System.Drawing.Point(0, 70));
                     points.Add("earth_right", new System.Drawing.Point(140, 70));
                     points.Add("earth_neutral", new System.Drawing.Point(140, 108));
                     break;
                 case "Main Switch":
-                    points.Add("In", new System.Drawing.Point(30, 0));
-                    points.Add("Out", new System.Drawing.Point(30, 80));
+                    points.Add("in", new System.Drawing.Point(30, 0));
+                    points.Add("out", new System.Drawing.Point(30, 80));
                     points.Add("earth_left", new System.Drawing.Point(0, 40));
                     points.Add("earth_right", new System.Drawing.Point(60, 40));
                     break;
                 case "MCCB":
                 case "RCCB":
-                    points.Add("In", new System.Drawing.Point(30, 0));
-                    points.Add("Out", new System.Drawing.Point(30, 80));
+                    points.Add("in", new System.Drawing.Point(30, 0));
+                    points.Add("out", new System.Drawing.Point(30, 80));
                     break;
                 case "Lighting Controls":
-                    points.Add("In", new System.Drawing.Point(25, 0));
-                    points.Add("Out", new System.Drawing.Point(25, 50));
+                    points.Add("in", new System.Drawing.Point(25, 0));
+                    points.Add("out", new System.Drawing.Point(25, 50));
                     break;
                 case "Change Over Switch":
-                    points.Add("In1", new System.Drawing.Point(24, 0));
-                    points.Add("In2", new System.Drawing.Point(68, 0));
-                    points.Add("Out", new System.Drawing.Point(47, 80));
+                    points.Add("in1", new System.Drawing.Point(24, 0));
+                    points.Add("in2", new System.Drawing.Point(68, 0));
+                    points.Add("out", new System.Drawing.Point(47, 80));
                     points.Add("earth_left", new System.Drawing.Point(0, 40));
                     points.Add("earth_right", new System.Drawing.Point(80, 40));
                     break;
                 case "SPN DB":
-                    points.Add("In", new System.Drawing.Point(50, 0));
-                    points.Add("Out1", new System.Drawing.Point(20, 120));
-                    points.Add("Out2", new System.Drawing.Point(50, 120));
-                    points.Add("Out3", new System.Drawing.Point(80, 120));
+                    points.Add("in", new System.Drawing.Point(50, 0));
+                    points.Add("out1", new System.Drawing.Point(20, 120));
+                    points.Add("out2", new System.Drawing.Point(50, 120));
+                    points.Add("out3", new System.Drawing.Point(80, 120));
                     points.Add("earth_left", new System.Drawing.Point(0, 60));
                     points.Add("earth_right", new System.Drawing.Point(100, 60));
                     break;
                 case "VTPN":
-                    points.Add("In", new System.Drawing.Point(60, 0));
-                    points.Add("Out", new System.Drawing.Point(60, 150));
+                    points.Add("in", new System.Drawing.Point(60, 0));
+                    points.Add("out", new System.Drawing.Point(60, 150));
                     points.Add("earth_left", new System.Drawing.Point(0, 75));
                     points.Add("earth_right", new System.Drawing.Point(120, 75));
                     break;
                 case "HTPN":
-                    points.Add("In", new System.Drawing.Point(75, 0));
-                    points.Add("Out", new System.Drawing.Point(75, 120));
+                    points.Add("in", new System.Drawing.Point(75, 0));
+                    points.Add("out", new System.Drawing.Point(75, 120));
                     points.Add("earth_left", new System.Drawing.Point(0, 60));
                     points.Add("earth_right", new System.Drawing.Point(150, 60));
                     break;
                 case "Rising Mains":
-                    points.Add("In", new System.Drawing.Point(50, 180));
-                    points.Add("Out1", new System.Drawing.Point(100, 30));
-                    points.Add("Out2", new System.Drawing.Point(100, 70));
-                    points.Add("Out3", new System.Drawing.Point(100, 110));
-                    points.Add("Out4", new System.Drawing.Point(100, 150));
+                    points.Add("in", new System.Drawing.Point(50, 180));
+                    points.Add("out1", new System.Drawing.Point(100, 30));
+                    points.Add("out2", new System.Drawing.Point(100, 70));
+                    points.Add("out3", new System.Drawing.Point(100, 110));
+                    points.Add("out4", new System.Drawing.Point(100, 150));
                     points.Add("earth_left", new System.Drawing.Point(0, 90));
                     points.Add("earth_right", new System.Drawing.Point(100, 90));
                     break;
@@ -297,7 +297,7 @@ namespace Sayanho.Backend.Controllers
                     points.Add("earth_right", new System.Drawing.Point(300, 100));
                     break;
                 case "Earthing":
-                    points.Add("In", new System.Drawing.Point(30, 0));
+                    points.Add("in", new System.Drawing.Point(30, 0));
                     points.Add("earth_left", new System.Drawing.Point(0, 35));
                     points.Add("earth_right", new System.Drawing.Point(60, 35));
                     break;
@@ -314,12 +314,12 @@ namespace Sayanho.Backend.Controllers
                     points.Add("earth_right", new System.Drawing.Point(240, 30));
                     break;
                 case "Fire Alarm System":
-                    points.Add("In", new System.Drawing.Point(60, 0));
-                    points.Add("Out1", new System.Drawing.Point(30, 100));
-                    points.Add("Out2", new System.Drawing.Point(90, 100));
+                    points.Add("in", new System.Drawing.Point(60, 0));
+                    points.Add("out1", new System.Drawing.Point(30, 100));
+                    points.Add("out2", new System.Drawing.Point(90, 100));
                     break;
                 default:
-                    points.Add("In", new System.Drawing.Point(0, 0));
+                    points.Add("in", new System.Drawing.Point(0, 0));
                     break;
             }
             return points;

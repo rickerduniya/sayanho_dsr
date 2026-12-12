@@ -7,6 +7,4 @@
 **/.dockerignore
 **/Dockerfile*
 **/*.md
-**/Data
 **/wwwroot
-**/*.xlsx

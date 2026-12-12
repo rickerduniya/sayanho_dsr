@@ -90,7 +90,7 @@ namespace Sayanho.Backend.Controllers
         }
 
         [HttpPost]
-        public IActionResult SaveDiagram([FromBody] ProjectData projectData)
+        public async Task<IActionResult> SaveDiagram([FromBody] ProjectData projectData)
         {
             var userDirectory = GetUserDirectory();
             if (userDirectory is null)
@@ -119,9 +119,16 @@ namespace Sayanho.Backend.Controllers
 
             var filePath = Path.Combine(userDirectory, $"{projectData.ProjectId}.json");
             var json = JsonSerializer.Serialize(projectData, new JsonSerializerOptions { WriteIndented = true });
-            var temporaryFilePath = $"{filePath}.tmp";
-            System.IO.File.WriteAllText(temporaryFilePath, json);
-            System.IO.File.Move(temporaryFilePath, filePath, true);
+            var temporaryFilePath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                await System.IO.File.WriteAllTextAsync(temporaryFilePath, json);
+                System.IO.File.Move(temporaryFilePath, filePath, true);
+            }
+            finally
+            {
+                try { if (System.IO.File.Exists(temporaryFilePath)) System.IO.File.Delete(temporaryFilePath); } catch { }
+            }
 
             return Ok(new { ProjectId = projectData.ProjectId });
         }

@@ -12,80 +12,98 @@ namespace Sayanho.Core.Logic
     {
         public static void ConvertExcelToDatabase(string excelPath, string dbPath, string? password)
         {
-            // Create directory
-            Directory.CreateDirectory(Path.GetDirectoryName(dbPath) ?? ".");
+            if (string.IsNullOrWhiteSpace(excelPath) || !File.Exists(excelPath))
+            {
+                throw new FileNotFoundException($"Source Excel schedule not found: {excelPath}", excelPath);
+            }
 
-            if (File.Exists(dbPath)) File.Delete(dbPath);
+            // Create target directory and write atomically via a staging database file so an
+            // unexpected migration failure never destroys the previous working schedule.db.
+            Directory.CreateDirectory(Path.GetDirectoryName(dbPath) ?? ".");
+            string stagingPath = $"{dbPath}.{Guid.NewGuid():N}.tmp";
 
             SQLitePCL.Batteries_V2.Init();
-            var cs = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate };
-            using var conn = new SqliteConnection(cs.ToString());
-            conn.Open();
-            // No encryption - plain SQLite database
-
-            using var wb = new XLWorkbook(excelPath);
-            using var tx = conn.BeginTransaction();
-
-            // Build Index table from "index" sheet (Item -> Sheet + Chapter + PriorityTaxBasis + Source)
-            var indexSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "index", StringComparison.OrdinalIgnoreCase));
-            if (indexSheet == null) throw new InvalidOperationException("index sheet not found in Excel.");
-
-            ExecNonQuery(conn, "DROP TABLE IF EXISTS \"Index\"");
-            ExecNonQuery(conn,
-                "CREATE TABLE \"Index\"(" +
-                "\"Item\" TEXT PRIMARY KEY, " +
-                "\"Sheet\" TEXT, " +
-                "\"Chapter\" TEXT, " +
-                "\"PriorityTaxBasis\" TEXT, " +
-                "\"Source\" TEXT)");
-
-            var indexUsed = indexSheet.RangeUsed();
-            if (indexUsed != null)
+            try
             {
-                foreach (var row in indexUsed.RowsUsed().Skip(1)) // skip header
                 {
-                    string item = ReadCellString(row.Cell(1));
-                    string sheet = ReadCellString(row.Cell(2));
-                    if (string.IsNullOrWhiteSpace(item) || string.IsNullOrWhiteSpace(sheet)) continue;
+                    var cs = new SqliteConnectionStringBuilder { DataSource = stagingPath, Mode = SqliteOpenMode.ReadWriteCreate };
+                    using var conn = new SqliteConnection(cs.ToString());
+                    conn.Open();
+                    // No encryption - plain SQLite database
 
-                    string chapter = ReadCellString(row.Cell(3));
-                    string priorityTaxBasis = ReadCellString(row.Cell(4));
-                    string source = ReadCellString(row.Cell(5));
+                    using var wb = new XLWorkbook(excelPath);
+                    using var tx = conn.BeginTransaction();
 
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "INSERT INTO \"Index\"(\"Item\", \"Sheet\", \"Chapter\", \"PriorityTaxBasis\", \"Source\") VALUES($i,$s,$c,$p,$src)";
-                    cmd.Parameters.AddWithValue("$i", item);
-                    cmd.Parameters.AddWithValue("$s", sheet);
-                    cmd.Parameters.AddWithValue("$c", chapter);
-                    cmd.Parameters.AddWithValue("$p", priorityTaxBasis);
-                    cmd.Parameters.AddWithValue("$src", source);
-                    cmd.ExecuteNonQuery();
+                    // Build Index table from "index" sheet (Item -> Sheet + Chapter + PriorityTaxBasis + Source)
+                    var indexSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "index", StringComparison.OrdinalIgnoreCase));
+                    if (indexSheet == null) throw new InvalidOperationException("index sheet not found in Excel.");
+
+                    ExecNonQuery(conn, "DROP TABLE IF EXISTS \"Index\"");
+                    ExecNonQuery(conn,
+                        "CREATE TABLE \"Index\"(" +
+                        "\"Item\" TEXT PRIMARY KEY, " +
+                        "\"Sheet\" TEXT, " +
+                        "\"Chapter\" TEXT, " +
+                        "\"PriorityTaxBasis\" TEXT, " +
+                        "\"Source\" TEXT)");
+
+                    var indexUsed = indexSheet.RangeUsed();
+                    if (indexUsed != null)
+                    {
+                        foreach (var row in indexUsed.RowsUsed().Skip(1)) // skip header
+                        {
+                            string item = ReadCellString(row.Cell(1));
+                            string sheet = ReadCellString(row.Cell(2));
+                            if (string.IsNullOrWhiteSpace(item) || string.IsNullOrWhiteSpace(sheet)) continue;
+
+                            string chapter = ReadCellString(row.Cell(3));
+                            string priorityTaxBasis = ReadCellString(row.Cell(4));
+                            string source = ReadCellString(row.Cell(5));
+
+                            using var cmd = conn.CreateCommand();
+                            cmd.CommandText = "INSERT INTO \"Index\"(\"Item\", \"Sheet\", \"Chapter\", \"PriorityTaxBasis\", \"Source\") VALUES($i,$s,$c,$p,$src)";
+                            cmd.Parameters.AddWithValue("$i", item);
+                            cmd.Parameters.AddWithValue("$s", sheet);
+                            cmd.Parameters.AddWithValue("$c", chapter);
+                            cmd.Parameters.AddWithValue("$p", priorityTaxBasis);
+                            cmd.Parameters.AddWithValue("$src", source);
+                            cmd.ExecuteNonQuery();
+                        }
+                    }
+
+                    // Create per-sheet tables from Index and insert data
+                    var sheetNames = (indexUsed?.RowsUsed().Skip(1) ?? Enumerable.Empty<IXLRangeRow>())
+                        .Select(r => ReadCellString(r.Cell(2)))
+                        .Where(n => !string.IsNullOrWhiteSpace(n))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    foreach (var name in sheetNames)
+                    {
+                        var sheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, name, StringComparison.OrdinalIgnoreCase));
+                        if (sheet == null) continue;
+                        MigrateWorksheetToTable(conn, sheet, name);
+                    }
+
+                    // Explicitly migrate CPWD_Settings_DAR worksheet if present
+                    var settingsSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "CPWD_Settings_DAR", StringComparison.OrdinalIgnoreCase));
+                    if (settingsSheet != null)
+                    {
+                        MigrateWorksheetToTable(conn, settingsSheet, "CPWD_Settings_DAR");
+                    }
+
+                    tx.Commit();
+                    using (var cmd = conn.CreateCommand()) { cmd.CommandText = "VACUUM"; cmd.ExecuteNonQuery(); }
                 }
+
+                SqliteConnection.ClearAllPools();
+                File.Move(stagingPath, dbPath, overwrite: true);
             }
-
-            // Create per-sheet tables from Index and insert data
-            var sheetNames = (indexUsed?.RowsUsed().Skip(1) ?? Enumerable.Empty<IXLRangeRow>())
-                .Select(r => ReadCellString(r.Cell(2)))
-                .Where(n => !string.IsNullOrWhiteSpace(n))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            foreach (var name in sheetNames)
+            catch
             {
-                var sheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, name, StringComparison.OrdinalIgnoreCase));
-                if (sheet == null) continue;
-                MigrateWorksheetToTable(conn, sheet, name);
+                try { if (File.Exists(stagingPath)) File.Delete(stagingPath); } catch { }
+                throw;
             }
-
-            // Explicitly migrate CPWD_Settings_DAR worksheet if present
-            var settingsSheet = wb.Worksheets.FirstOrDefault(ws => string.Equals(ws.Name, "CPWD_Settings_DAR", StringComparison.OrdinalIgnoreCase));
-            if (settingsSheet != null)
-            {
-                MigrateWorksheetToTable(conn, settingsSheet, "CPWD_Settings_DAR");
-            }
-
-            tx.Commit();
-            using (var cmd = conn.CreateCommand()) { cmd.CommandText = "VACUUM"; cmd.ExecuteNonQuery(); }
         }
 
         private static void MigrateWorksheetToTable(SqliteConnection conn, IXLWorksheet sheet, string tableName)

@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 import { Sidebar } from './components/Sidebar';
 import { Canvas, CanvasRef } from './components/Canvas';
 import { PropertiesPanel } from './components/PropertiesPanel';
@@ -54,7 +55,33 @@ import { useAuth } from './auth/AuthContext';
 function DesignerApp() {
     const navigate = useNavigate();
     const { user, logout } = useAuth();
-    const { getCurrentSheet, setSheet, updateSheet, sheets, setSheets, applyAutoRatingResults, undo, redo, calculateNetwork, addItem, selectItem, showCurrentValues, toggleShowCurrentValues, showEarthing, toggleShowEarthing, isPropertiesPanelOpen, isChatOpen, toggleChat } = useStore();
+    const {
+        activeSheetId, getCurrentSheet, setSheet, updateSheet, sheets, setSheets,
+        applyAutoRatingResults, undo, redo, calculateNetwork, addItem, selectItem,
+        showCurrentValues, toggleShowCurrentValues, showEarthing, toggleShowEarthing,
+        isPropertiesPanelOpen, isChatOpen, toggleChat
+    } = useStore(useShallow(s => ({
+        activeSheetId: s.activeSheetId,
+        getCurrentSheet: s.getCurrentSheet,
+        setSheet: s.setSheet,
+        updateSheet: s.updateSheet,
+        sheets: s.sheets,
+        setSheets: s.setSheets,
+        applyAutoRatingResults: s.applyAutoRatingResults,
+        undo: s.undo,
+        redo: s.redo,
+        calculateNetwork: s.calculateNetwork,
+        addItem: s.addItem,
+        selectItem: s.selectItem,
+        showCurrentValues: s.showCurrentValues,
+        toggleShowCurrentValues: s.toggleShowCurrentValues,
+        showEarthing: s.showEarthing,
+        toggleShowEarthing: s.toggleShowEarthing,
+        isPropertiesPanelOpen: s.isPropertiesPanelOpen,
+        isChatOpen: s.isChatOpen,
+        toggleChat: s.toggleChat
+    })));
+    void activeSheetId;
     const currentSheet = getCurrentSheet();
     const { colors, theme, toggleTheme } = useTheme();
 
@@ -71,7 +98,19 @@ function DesignerApp() {
         toggleLayerVisibility,
         showFireAlarmCoverage,
         setShowFireAlarmCoverage
-    } = useLayoutStore();
+    } = useLayoutStore(useShallow(s => ({
+        activeView: s.activeView,
+        drawingState: s.drawingState,
+        setActiveTool: s.setActiveTool,
+        setWallThickness: s.setWallThickness,
+        setContinuousWallMode: s.setContinuousWallMode,
+        visibility: s.visibility,
+        setLayoutVisibility: s.setLayoutVisibility,
+        visibleLayers: s.visibleLayers,
+        toggleLayerVisibility: s.toggleLayerVisibility,
+        showFireAlarmCoverage: s.showFireAlarmCoverage,
+        setShowFireAlarmCoverage: s.setShowFireAlarmCoverage
+    })));
     const activeTool = drawingState.activeTool;
 
     // UI State

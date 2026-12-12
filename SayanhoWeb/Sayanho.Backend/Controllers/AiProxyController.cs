@@ -1,5 +1,7 @@
 using System.Text;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Sayanho.Backend.Security;
 
 namespace Sayanho.Backend.Controllers
 {
@@ -34,11 +36,25 @@ namespace Sayanho.Backend.Controllers
             _httpClientFactory = httpClientFactory;
         }
 
+        private const int MaxProxyBodyBytes = 10 * 1024 * 1024; // 10 MB cap
+
         [HttpPost("zai/chat/completions")]
+        [EnableRateLimiting("ai-proxy")]
+        [RequestSizeLimit(MaxProxyBodyBytes)]
         public async Task<IActionResult> ZaiChatCompletions(
             [FromQuery] string? baseUrl,
             CancellationToken cancellationToken)
         {
+            if (User.GetUserId() is null)
+            {
+                return Unauthorized(new { error = "Sign-in is required to use the AI proxy." });
+            }
+
+            if (Request.ContentLength > MaxProxyBodyBytes)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Request body exceeds 10 MB limit." });
+            }
+
             var apiKey = Request.Headers[ZaiKeyHeader].ToString()?.Trim();
             if (string.IsNullOrEmpty(apiKey))
             {
@@ -55,12 +71,15 @@ namespace Sayanho.Backend.Controllers
                 return BadRequest(new { error = ex.Message });
             }
 
-            // Read as raw text (no model binding): the bytes are forwarded
-            // verbatim and nothing about the request is logged.
+            // Read bounded UTF-8 text (no model binding): bytes forwarded verbatim, never logged.
             string body;
             using (var reader = new StreamReader(Request.Body, Encoding.UTF8))
             {
-                body = await reader.ReadToEndAsync();
+                body = await reader.ReadToEndAsync(cancellationToken);
+            }
+            if (Encoding.UTF8.GetByteCount(body) > MaxProxyBodyBytes)
+            {
+                return StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = "Request body exceeds 10 MB limit." });
             }
             if (string.IsNullOrWhiteSpace(body))
             {
@@ -75,27 +94,17 @@ namespace Sayanho.Backend.Controllers
             upstream.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
             upstream.Headers.TryAddWithoutValidation("Accept-Language", "en-US,en");
 
-            HttpResponseMessage upstreamResponse;
-            try
+            using HttpResponseMessage upstreamResponse = await SendProxyAsync(client, upstream, cancellationToken);
+            if (upstreamResponse.StatusCode == System.Net.HttpStatusCode.GatewayTimeout)
             {
-                upstreamResponse = await client.SendAsync(
-                    upstream, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+                return StatusCode(StatusCodes.Status504GatewayTimeout, new { error = "Timed out waiting for the Z.ai API." });
             }
-            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            if (upstreamResponse.StatusCode == System.Net.HttpStatusCode.BadGateway)
             {
-                return StatusCode(
-                    StatusCodes.Status504GatewayTimeout,
-                    new { error = "Timed out waiting for the Z.ai API." });
-            }
-            catch (HttpRequestException ex)
-            {
-                return StatusCode(
-                    StatusCodes.Status502BadGateway,
-                    new { error = $"Could not reach the Z.ai API: {ex.Message}" });
+                var errMsg = await upstreamResponse.Content.ReadAsStringAsync(cancellationToken);
+                return StatusCode(StatusCodes.Status502BadGateway, new { error = errMsg });
             }
 
-            // Pass the upstream status and body through verbatim so the
-            // frontend surfaces Z.ai's own errors (invalid key, unknown model…).
             var upstreamBody = await upstreamResponse.Content.ReadAsStringAsync(cancellationToken);
             return new ContentResult
             {
@@ -103,6 +112,28 @@ namespace Sayanho.Backend.Controllers
                 Content = upstreamBody,
                 ContentType = "application/json"
             };
+        }
+
+        private static async Task<HttpResponseMessage> SendProxyAsync(
+            HttpClient client,
+            HttpRequestMessage upstream,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                return await client.SendAsync(upstream, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            }
+            catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.GatewayTimeout);
+            }
+            catch (HttpRequestException ex)
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.BadGateway)
+                {
+                    Content = new StringContent($"Could not reach the Z.ai API: {ex.Message}")
+                };
+            }
         }
 
         private static string BuildZaiChatUrl(string? baseUrl)

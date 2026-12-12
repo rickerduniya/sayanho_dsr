@@ -203,6 +203,10 @@ export class AgentController {
     }
 
     beginRun(goal: string) {
+        if (this.isBusy()) {
+            this.finishRun('stopped', 'Previous run interrupted by new run.');
+        }
+        this.releaseAllWaiters();
         this.stopRequested = false;
         this.pauseRequested = false;
         this.toolCallCount = 0;

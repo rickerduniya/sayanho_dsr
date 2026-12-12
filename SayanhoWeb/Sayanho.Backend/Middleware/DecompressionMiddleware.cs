@@ -17,57 +17,67 @@ namespace Sayanho.Backend.Middleware
             _logger = logger;
         }
 
+        private const long MaxDecompressedBytes = 50L * 1024 * 1024; // 50 MB decompression bomb guard
+
         public async Task InvokeAsync(HttpContext context)
         {
             // Check if the request body is GZIP compressed
-            var contentEncoding = context.Request.Headers.ContentEncoding.ToString().ToLower();
+            var contentEncoding = context.Request.Headers.ContentEncoding.ToString().ToLowerInvariant();
             
             if (contentEncoding.Contains("gzip"))
             {
                 _logger.LogDebug("Decompressing GZIP request body for {Path}", context.Request.Path);
                 
-                // Store original body reference
                 var originalBody = context.Request.Body;
-                
+                await using var compressedStream = new MemoryStream();
+                await originalBody.CopyToAsync(compressedStream);
+                compressedStream.Position = 0;
+
+                await using var decompressedStream = new MemoryStream();
                 try
                 {
-                    // Read the compressed data into memory
-                    using var compressedStream = new MemoryStream();
-                    await originalBody.CopyToAsync(compressedStream);
-                    compressedStream.Position = 0;
-                    
-                    // Decompress the data
-                    using var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress);
-                    var decompressedStream = new MemoryStream();
-                    await gzipStream.CopyToAsync(decompressedStream);
+                    using (var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress, leaveOpen: true))
+                    {
+                        var buffer = new byte[81920];
+                        long totalRead = 0;
+                        int bytesRead;
+                        while ((bytesRead = await gzipStream.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+                        {
+                            totalRead += bytesRead;
+                            if (totalRead > MaxDecompressedBytes)
+                            {
+                                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                                await context.Response.WriteAsync("Decompressed payload exceeds 50 MB limit.");
+                                return;
+                            }
+                            await decompressedStream.WriteAsync(buffer.AsMemory(0, bytesRead));
+                        }
+                    }
+
                     decompressedStream.Position = 0;
-                    
-                    _logger.LogDebug("Decompressed request: {Compressed}KB -> {Decompressed}KB", 
-                        compressedStream.Length / 1024, 
+                    _logger.LogDebug("Decompressed request: {Compressed}KB -> {Decompressed}KB",
+                        compressedStream.Length / 1024,
                         decompressedStream.Length / 1024);
-                    
-                    // Replace the request body with decompressed stream
+
                     context.Request.Body = decompressedStream;
-                    
-                    // Update content type to JSON since we're decompressing binary -> JSON
                     context.Request.ContentType = "application/json";
                     context.Request.ContentLength = decompressedStream.Length;
-                    
-                    // Remove the Content-Encoding header since we've decompressed
                     context.Request.Headers.Remove("Content-Encoding");
-                    
+
                     await _next(context);
-                    
-                    // Dispose decompressed stream after request completes
-                    await decompressedStream.DisposeAsync();
                 }
                 catch (InvalidDataException ex)
                 {
-                    _logger.LogWarning(ex, "Invalid GZIP data received, treating as uncompressed");
-                    // Reset and continue with original body
-                    originalBody.Position = 0;
-                    context.Request.Body = originalBody;
+                    _logger.LogWarning(ex, "Invalid GZIP data received, treating buffered body as uncompressed");
+                    compressedStream.Position = 0;
+                    context.Request.Body = compressedStream;
+                    context.Request.ContentLength = compressedStream.Length;
+                    context.Request.Headers.Remove("Content-Encoding");
                     await _next(context);
+                }
+                finally
+                {
+                    context.Request.Body = originalBody;
                 }
             }
             else

@@ -233,6 +233,15 @@ export class ApplicationSettings {
         return settings.diversificationFactors[loadType] || 1.0;
     }
 
+    static getPowerFactor(loadType?: string): number {
+        if (!loadType) return 0.85;
+        const lower = loadType.toLowerCase();
+        if (lower.includes('apfc')) return 0.99;
+        if (lower.includes('bulb') || lower.includes('geyser') || lower.includes('water heater') || lower.includes('heater')) return 1.0;
+        if (lower.includes('led') || lower.includes('tube light') || lower.includes('batten') || lower.includes('downlighter') || lower.includes('street light') || lower.includes('flood light') || lower.includes('highbay') || lower.includes('bulkhead') || lower.includes('lighting') || lower.includes('bldc')) return 0.90;
+        return 0.85;
+    }
+
     static getVoltageDropEnabled(): boolean {
         return this.load().voltageDropEnabled;
     }

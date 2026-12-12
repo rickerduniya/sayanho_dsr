@@ -96,6 +96,8 @@ public sealed class AuthenticationService
         return CreateSession(connection, user);
     }
 
+    private long _lastSessionCleanupTicks;
+
     public AuthenticatedUser? GetUser(string token)
     {
         if (string.IsNullOrWhiteSpace(token) || token.Length > 256)
@@ -104,7 +106,13 @@ public sealed class AuthenticationService
         }
 
         using var connection = OpenConnection();
-        RemoveExpiredSessions(connection);
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        long lastTicks = Interlocked.Read(ref _lastSessionCleanupTicks);
+        if (nowTicks - lastTicks > TimeSpan.FromMinutes(5).Ticks &&
+            Interlocked.CompareExchange(ref _lastSessionCleanupTicks, nowTicks, lastTicks) == lastTicks)
+        {
+            RemoveExpiredSessions(connection);
+        }
         using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT users.id, users.email, users.display_name
@@ -159,6 +167,7 @@ public sealed class AuthenticationService
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
+            PRAGMA journal_mode = WAL;
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 email TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -184,7 +193,7 @@ public sealed class AuthenticationService
         var connection = new SqliteConnection(_connectionString);
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "PRAGMA foreign_keys = ON;";
+        command.CommandText = "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;";
         command.ExecuteNonQuery();
         return connection;
     }

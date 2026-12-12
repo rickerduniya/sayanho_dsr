@@ -65,11 +65,37 @@ const redactUrl = (url: string): string => {
     return url.replace(/([?&](?:key|api_key|apikey|access_token|token)=)[^&]+/gi, '$1[redacted]');
 };
 
+const SENSITIVE_BODY_KEYS = new Set([
+    'password',
+    'token',
+    'accesstoken',
+    'access_token',
+    'apikey',
+    'api_key',
+    'secret'
+]);
+
+const redactObject = (value: any, depth = 0): any => {
+    if (value == null || depth > 4) return value;
+    if (Array.isArray(value)) return value.map(item => redactObject(item, depth + 1));
+    if (typeof value !== 'object' || value instanceof Blob) return value;
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+        out[k] = SENSITIVE_BODY_KEYS.has(k.toLowerCase())
+            ? '[redacted]'
+            : redactObject(v, depth + 1);
+    }
+    return out;
+};
+
 const redactTrace = (trace: ApiTraceEntry): ApiTraceEntry => ({
     ...trace,
     url: redactUrl(trace.url),
+    requestParams: redactObject(trace.requestParams),
     requestHeaders: redactHeaders(trace.requestHeaders),
-    responseHeaders: redactHeaders(trace.responseHeaders)
+    responseHeaders: redactHeaders(trace.responseHeaders),
+    requestBody: redactObject(trace.requestBody),
+    responseBody: redactObject(trace.responseBody)
 });
 
 class ApiTracer {

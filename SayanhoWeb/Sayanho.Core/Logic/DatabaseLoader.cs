@@ -20,10 +20,44 @@ namespace Sayanho.Core.Logic
     {
         private static string dbPath = string.Empty;
         private static bool initialized = false;
+        private static readonly object _cacheLock = new();
+        private static Dictionary<string, string>? _indexSheetMap;
+        private static List<ScheduleIndexEntry>? _indexCatalogCache;
+        private static List<Dictionary<string, string>>? _cpwdSettingsCache;
+        private static readonly Dictionary<string, (List<string> Columns, List<Dictionary<string, string>> Rows)> _tableCache =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        // Legacy UI / schematic aliases -> authoritative schedule items
+        private static readonly Dictionary<string, string> LegacyItemAliases = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Bulb"] = "LED Light",
+            ["Tube Light"] = "LED Light",
+            ["AC Point"] = "Air Conditioning",
+            ["Split AC"] = "Air Conditioning",
+            ["Geyser"] = "Power & Industrial Socket",
+            ["Geyser Point"] = "Power & Industrial Socket",
+            ["Bell"] = "Call Bell",
+            ["Avg. 5A Switch Board"] = "Point Switch Board",
+            ["Compression Glands"] = "Cable End Termination",
+            ["Finishing Cable Ends"] = "Cable End Termination",
+            ["Fans (AC, Exhaust, Circulator)"] = "Ceiling Fan",
+            ["Blanking Plate"] = "Blanking Plate"
+        };
+
+        public static void ClearCache()
+        {
+            lock (_cacheLock)
+            {
+                _indexSheetMap = null;
+                _indexCatalogCache = null;
+                _cpwdSettingsCache = null;
+                _tableCache.Clear();
+            }
+        }
 
         public static void Initialize(string contentRootPath)
         {
-            if (initialized) return;
+            if (initialized && File.Exists(dbPath)) return;
             // Ensure SQLite native bits are initialized
             SQLitePCL.Batteries_V2.Init();
 
@@ -88,10 +122,21 @@ namespace Sayanho.Core.Logic
                 catch (Exception ex)
                 {
                     Console.WriteLine($"Error during database auto-creation: {ex.Message}");
+                    if (!File.Exists(dbPath) || !HasCpwdSchema(dbPath))
+                    {
+                        initialized = false;
+                        throw;
+                    }
                 }
             }
 
-            initialized = true;
+            if (File.Exists(dbPath))
+            {
+                ClearCache();
+                WarmCaches();
+                initialized = true;
+                VoltageDropCalculator.ReloadTables();
+            }
         }
 
         private static bool HasCpwdSchema(string sqlitePath)
@@ -114,16 +159,99 @@ namespace Sayanho.Core.Logic
 
         public static SqliteConnection OpenConnection()
         {
+            var mode = File.Exists(dbPath) ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate;
             var cs = new SqliteConnectionStringBuilder
             {
                 DataSource = dbPath,
-                Mode = SqliteOpenMode.ReadWriteCreate
+                Mode = mode
             };
             var conn = new SqliteConnection(cs.ToString());
             conn.Open();
-            // No encryption - plain SQLite
             return conn;
         }
+
+        private static void WarmCaches()
+        {
+            lock (_cacheLock)
+            {
+                if (_indexSheetMap != null && _indexCatalogCache != null) return;
+                if (!File.Exists(dbPath)) return;
+
+                using var conn = OpenConnection();
+                LoadIndexIntoCacheUnlocked(conn);
+            }
+        }
+
+        private static void LoadIndexIntoCacheUnlocked(SqliteConnection conn)
+        {
+            var sheetMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var catalog = new List<ScheduleIndexEntry>();
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT * FROM \"Index\"";
+                using var reader = cmd.ExecuteReader();
+                var cols = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
+                while (reader.Read())
+                {
+                    string item = cols.Contains("Item") ? reader["Item"]?.ToString() ?? string.Empty : string.Empty;
+                    string sheet = cols.Contains("Sheet") ? reader["Sheet"]?.ToString() ?? string.Empty : string.Empty;
+                    if (!string.IsNullOrWhiteSpace(item) && !string.IsNullOrWhiteSpace(sheet))
+                    {
+                        sheetMap[item] = sheet;
+                    }
+                    catalog.Add(new ScheduleIndexEntry
+                    {
+                        Item = item,
+                        Sheet = sheet,
+                        Chapter = cols.Contains("Chapter") ? reader["Chapter"]?.ToString() ?? string.Empty : string.Empty,
+                        PriorityTaxBasis = cols.Contains("PriorityTaxBasis") ? reader["PriorityTaxBasis"]?.ToString() ?? string.Empty : string.Empty,
+                        Source = cols.Contains("Source") ? reader["Source"]?.ToString() ?? string.Empty : string.Empty
+                    });
+                }
+            }
+
+            _indexSheetMap = sheetMap;
+            _indexCatalogCache = catalog;
+        }
+
+        private static (List<string> Columns, List<Dictionary<string, string>> Rows) GetCachedTable(string sheet)
+        {
+            lock (_cacheLock)
+            {
+                if (_tableCache.TryGetValue(sheet, out var cached))
+                {
+                    return cached;
+                }
+
+                var cols = new List<string>();
+                var rows = new List<Dictionary<string, string>>();
+                if (File.Exists(dbPath) && IsSafeTableName(sheet))
+                {
+                    using var conn = OpenConnection();
+                    using var cmd = conn.CreateCommand();
+                    cmd.CommandText = $"SELECT * FROM \"{sheet}\"";
+                    using var reader = cmd.ExecuteReader();
+                    for (int i = 0; i < reader.FieldCount; i++) cols.Add(reader.GetName(i));
+                    while (reader.Read())
+                    {
+                        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var col in cols)
+                        {
+                            dict[col] = reader[col]?.ToString() ?? string.Empty;
+                        }
+                        rows.Add(dict);
+                    }
+                }
+
+                var entry = (cols, rows);
+                _tableCache[sheet] = entry;
+                return entry;
+            }
+        }
+
+        private static bool IsSafeTableName(string name) =>
+            !string.IsNullOrWhiteSpace(name) && !name.Contains('"') && !name.Contains(';');
 
         public static (List<Dictionary<string, string>> Properties, string AlternativeCompany1, string AlternativeCompany2) LoadDefaultPropertiesFromDatabase(string itemName, int condition, string? taxParityMode = null)
         {
@@ -141,59 +269,54 @@ namespace Sayanho.Core.Logic
                 ? ApplicationSettings.Instance.TaxParityMode
                 : taxParityMode;
 
-            using var conn = OpenConnection();
-            // 1) resolve sheet from Index
+            WarmCaches();
+
+            string lookupName = itemName.Trim();
             string sheet = string.Empty;
-            using (var cmd = conn.CreateCommand())
+            lock (_cacheLock)
             {
-                cmd.CommandText = "SELECT \"Sheet\" FROM \"Index\" WHERE \"Item\" = $item COLLATE NOCASE";
-                cmd.Parameters.AddWithValue("$item", itemName);
-                var result = cmd.ExecuteScalar();
-                if (result != null)
+                if (_indexSheetMap != null)
                 {
-                    sheet = Convert.ToString(result) ?? string.Empty;
+                    _indexSheetMap.TryGetValue(lookupName, out sheet!);
                 }
             }
 
-            // Fallback for sub-items stored inside another sheet (e.g. Blanking Plate in Sheet 4)
-            if (string.IsNullOrWhiteSpace(sheet) && string.Equals(itemName, "Blanking Plate", StringComparison.OrdinalIgnoreCase))
+            // Fallback aliases for legacy SLD items or shared tables
+            if (string.IsNullOrWhiteSpace(sheet) && LegacyItemAliases.TryGetValue(lookupName, out var mappedItem))
+            {
+                lookupName = mappedItem;
+                lock (_cacheLock)
+                {
+                    if (_indexSheetMap != null)
+                    {
+                        _indexSheetMap.TryGetValue(lookupName, out sheet!);
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(sheet) && string.Equals(lookupName, "Blanking Plate", StringComparison.OrdinalIgnoreCase))
             {
                 sheet = "4";
-            }
-            if (string.IsNullOrWhiteSpace(sheet) && string.Equals(itemName, "Fans (AC, Exhaust, Circulator)", StringComparison.OrdinalIgnoreCase))
-            {
-                sheet = "35";
-                itemName = "Ceiling Fan";
             }
 
             if (string.IsNullOrWhiteSpace(sheet)) return (list, alt1, alt2);
 
-            // 2) fetch rows for itemName
-            var rows = new List<Dictionary<string, string>>();
-            using (var cmd = conn.CreateCommand())
+            var table = GetCachedTable(sheet);
+            var rows = table.Rows
+                .Where(r => string.Equals(r.GetValueOrDefault("Item", string.Empty), lookupName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (rows.Count == 0 && table.Rows.Count > 0 && table.Columns.All(c => !string.Equals(c, "Item", StringComparison.OrdinalIgnoreCase)))
             {
-                cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item COLLATE NOCASE";
-                cmd.Parameters.AddWithValue("$item", itemName);
-                using var reader = cmd.ExecuteReader();
-                var cols = new List<string>();
-                for (int i = 0; i < reader.FieldCount; i++) cols.Add(reader.GetName(i));
-                while (reader.Read())
-                {
-                    var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var col in cols)
-                    {
-                        dict[col] = reader[col]?.ToString() ?? string.Empty;
-                    }
-                    rows.Add(dict);
-                }
+                rows = table.Rows;
             }
             if (rows.Count == 0) return (list, alt1, alt2);
+
+            var keys = table.Columns;
 
             // Build output dictionaries taking only selectable property columns between Item and first rate/tax column
             foreach (var row in rows)
             {
                 var outRow = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                var keys = new List<string>(row.Keys);
                 var rateInfo = ResolveRateColumnInfo(keys, effectiveTaxMode);
 
                 int iItem = keys.FindIndex(k => string.Equals(k, "Item", StringComparison.OrdinalIgnoreCase));
@@ -206,11 +329,9 @@ namespace Sayanho.Core.Logic
                     }
                 }
 
-                // Always inject canonical Rate plus tax-transparent & metadata columns
                 string canonicalRate = !string.IsNullOrEmpty(rateInfo.CanonicalRateCol)
                     ? row.GetValueOrDefault(rateInfo.CanonicalRateCol, string.Empty)
                     : string.Empty;
-                outRow["Rate"] = canonicalRate;
 
                 string exclRate = !string.IsNullOrEmpty(rateInfo.ExclCol)
                     ? row.GetValueOrDefault(rateInfo.ExclCol, string.Empty)
@@ -219,13 +340,24 @@ namespace Sayanho.Core.Logic
                     ? row.GetValueOrDefault(rateInfo.InclCol, string.Empty)
                     : canonicalRate;
 
-                // For mixed Sheet 36 P1 rows, Rate (Schedule) already includes GST+LWC
-                if (row.TryGetValue("Tax Basis", out var taxBasis) &&
-                    taxBasis.Contains("Incl.", StringComparison.OrdinalIgnoreCase))
+                // Ensure clean GST+LWC tax parity for P1 tax-inclusive rows across both mixed sheets (34/36/37/39)
+                // and P1-only sheets (no ExclCol): back-calculate base excl. 18% GST + 1% LWC (factor 1.1918)
+                bool isTaxInclP1Row =
+                    (row.TryGetValue("Tax Basis", out var taxBasis) && taxBasis.Contains("Incl.", StringComparison.OrdinalIgnoreCase)) ||
+                    string.IsNullOrEmpty(rateInfo.ExclCol);
+
+                if (isTaxInclP1Row &&
+                    double.TryParse(inclRate, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double inclParsed) &&
+                    inclParsed > 0)
                 {
-                    exclRate = string.Empty;
+                    exclRate = Math.Round(inclParsed / 1.1918, 2).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+                    if (string.Equals(effectiveTaxMode, "Dept_TaxExclusive", StringComparison.OrdinalIgnoreCase))
+                    {
+                        canonicalRate = exclRate;
+                    }
                 }
 
+                outRow["Rate"] = canonicalRate;
                 outRow["Rate_Excl_Tax"] = exclRate;
                 outRow["Rate_Incl_Tax"] = inclRate;
 
@@ -253,41 +385,18 @@ namespace Sayanho.Core.Logic
                 if (companyKey != null) compareSpecs.Remove(companyKey);
 
                 var alternatives = new List<string>();
-                using (var cmd = conn.CreateCommand())
+                foreach (var row in rows)
                 {
-                    cmd.CommandText = $"SELECT * FROM \"{sheet}\" WHERE \"Item\" = $item COLLATE NOCASE";
-                    cmd.Parameters.AddWithValue("$item", itemName);
-                    using var rdr = cmd.ExecuteReader();
-                    var cols = new List<string>();
-                    for (int i = 0; i < rdr.FieldCount; i++) cols.Add(rdr.GetName(i));
-                    while (rdr.Read())
+                    string company = row.GetValueOrDefault("Company", string.Empty);
+                    bool match = compareSpecs.All(kv =>
+                        row.TryGetValue(kv.Key, out var val) &&
+                        string.Equals(val ?? string.Empty, kv.Value, StringComparison.Ordinal));
+                    if (match && !string.IsNullOrEmpty(company))
                     {
-                        string company = string.Empty;
-                        if (cols.Contains("Company", StringComparer.OrdinalIgnoreCase))
-                        {
-                            company = rdr["Company"]?.ToString() ?? string.Empty;
-                        }
-
-                        bool match = true;
-                        foreach (var kv in compareSpecs)
-                        {
-                            if (cols.Contains(kv.Key, StringComparer.OrdinalIgnoreCase))
-                            {
-                                var val = rdr[kv.Key]?.ToString() ?? string.Empty;
-                                if (!string.Equals(val, kv.Value, StringComparison.Ordinal)) { match = false; break; }
-                            }
-                            else
-                            {
-                                match = false;
-                                break;
-                            }
-                        }
-                        if (match && !string.IsNullOrEmpty(company))
-                        {
-                            alternatives.Add(company);
-                        }
+                        alternatives.Add(company);
                     }
                 }
+
                 var distinct = new List<string>();
                 foreach (var c in alternatives)
                     if (!distinct.Contains(c, StringComparer.OrdinalIgnoreCase)) distinct.Add(c);
@@ -333,81 +442,62 @@ namespace Sayanho.Core.Logic
 
         public static List<ScheduleIndexEntry> LoadIndexCatalog()
         {
-            var result = new List<ScheduleIndexEntry>();
-            if (!initialized) return result;
-
-            using var conn = OpenConnection();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT * FROM \"Index\"";
-            using var reader = cmd.ExecuteReader();
-            var cols = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
-
-            while (reader.Read())
+            if (!initialized) return new List<ScheduleIndexEntry>();
+            WarmCaches();
+            lock (_cacheLock)
             {
-                result.Add(new ScheduleIndexEntry
-                {
-                    Item = cols.Contains("Item") ? reader["Item"]?.ToString() ?? string.Empty : string.Empty,
-                    Sheet = cols.Contains("Sheet") ? reader["Sheet"]?.ToString() ?? string.Empty : string.Empty,
-                    Chapter = cols.Contains("Chapter") ? reader["Chapter"]?.ToString() ?? string.Empty : string.Empty,
-                    PriorityTaxBasis = cols.Contains("PriorityTaxBasis") ? reader["PriorityTaxBasis"]?.ToString() ?? string.Empty : string.Empty,
-                    Source = cols.Contains("Source") ? reader["Source"]?.ToString() ?? string.Empty : string.Empty
-                });
+                return _indexCatalogCache != null
+                    ? _indexCatalogCache.Select(e => new ScheduleIndexEntry
+                    {
+                        Item = e.Item,
+                        Sheet = e.Sheet,
+                        Chapter = e.Chapter,
+                        PriorityTaxBasis = e.PriorityTaxBasis,
+                        Source = e.Source
+                    }).ToList()
+                    : new List<ScheduleIndexEntry>();
             }
-
-            return result;
         }
 
         public static List<Dictionary<string, string>> LoadCpwdSettingsDar()
         {
-            var result = new List<Dictionary<string, string>>();
-            if (!initialized) return result;
-
-            try
+            if (!initialized) return new List<Dictionary<string, string>>();
+            lock (_cacheLock)
             {
-                using var conn = OpenConnection();
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT * FROM \"CPWD_Settings_DAR\"";
-                using var reader = cmd.ExecuteReader();
-                var cols = Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetName(i)).ToList();
-                while (reader.Read())
+                if (_cpwdSettingsCache == null)
                 {
-                    var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var col in cols)
-                    {
-                        row[col] = reader[col]?.ToString() ?? string.Empty;
-                    }
-                    result.Add(row);
+                    var table = GetCachedTable("CPWD_Settings_DAR");
+                    _cpwdSettingsCache = table.Rows.Select(r => new Dictionary<string, string>(r, StringComparer.OrdinalIgnoreCase)).ToList();
                 }
+                return _cpwdSettingsCache.Select(r => new Dictionary<string, string>(r, StringComparer.OrdinalIgnoreCase)).ToList();
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Warning: Could not load CPWD_Settings_DAR: {ex.Message}");
-            }
-
-            return result;
         }
 
-        public static Dictionary<string, Dictionary<string, SortedDictionary<double, int>>> LoadCableCapacityTables()
+        /// <summary>
+        /// Loads cable capacity tables for any installation method ("In Air", "Ground", or "Duct").
+        /// Defaults to "In Air" if method is omitted.
+        /// </summary>
+        public static Dictionary<string, Dictionary<string, SortedDictionary<double, int>>> LoadCableCapacityTables(string? installationMethod = null)
         {
             var result = new Dictionary<string, Dictionary<string, SortedDictionary<double, int>>>(StringComparer.OrdinalIgnoreCase);
-            
             if (!initialized) return result;
 
-            using var conn = OpenConnection();
+            string methodFilter = string.IsNullOrWhiteSpace(installationMethod)
+                ? "In Air"
+                : (installationMethod.Contains("Ground", StringComparison.OrdinalIgnoreCase)
+                    ? "Ground"
+                    : (installationMethod.Contains("Duct", StringComparison.OrdinalIgnoreCase) ? "Duct" : "In Air"));
 
-            // Load Aluminium Cable Current Capacity (Table "22" from index mapping)
-            LoadCableCapacityForMaterial(conn, "22", "Aluminium", result);
-
-            // Load Copper Cable Current Capacity (Table "23" from index mapping)
-            LoadCableCapacityForMaterial(conn, "23", "Copper", result);
+            LoadCableCapacityForMaterial("22", "Aluminium", methodFilter, result);
+            LoadCableCapacityForMaterial("23", "Copper", methodFilter, result);
 
             return result;
         }
 
         private static void LoadCableCapacityForMaterial(
-            SqliteConnection conn, 
-            string tableName, 
-            string conductorName, 
+            string tableName,
+            string conductorName,
+            string methodFilter,
             Dictionary<string, Dictionary<string, SortedDictionary<double, int>>> result)
         {
             var materialDict = new Dictionary<string, SortedDictionary<double, int>>(StringComparer.OrdinalIgnoreCase)
@@ -419,73 +509,47 @@ namespace Sayanho.Core.Logic
 
             try
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = $"SELECT * FROM \"{tableName}\"";
-                using var reader = cmd.ExecuteReader();
+                var table = GetCachedTable(tableName);
+                string? sizeCol = null;
+                string? singleCoreCol = null;
+                string? twinCoreCol = null;
+                string? threeFourCoreCol = null;
 
-                // Get column indices for "In Air" columns
-                int sizeColIdx = -1;
-                int singleCoreColIdx = -1;
-                int twinCoreColIdx = -1;
-                int threeFourCoreColIdx = -1;
-
-                for (int i = 0; i < reader.FieldCount; i++)
+                foreach (var colName in table.Columns)
                 {
-                    string colName = reader.GetName(i);
                     if (colName.Contains("Size", StringComparison.OrdinalIgnoreCase))
-                        sizeColIdx = i;
-                    else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
-                             (colName.Contains("Single Core", StringComparison.OrdinalIgnoreCase) ||
-                              colName.Contains("1C", StringComparison.OrdinalIgnoreCase)))
-                        singleCoreColIdx = i;
-                    else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
-                             (colName.Contains("Twin Core", StringComparison.OrdinalIgnoreCase) ||
-                              colName.Contains("2C", StringComparison.OrdinalIgnoreCase)))
-                        twinCoreColIdx = i;
-                    else if (colName.Contains("In Air", StringComparison.OrdinalIgnoreCase) && 
-                             (colName.Contains("3/3.5/4 Core", StringComparison.OrdinalIgnoreCase) || 
+                        sizeCol = colName;
+                    else if (colName.Contains(methodFilter, StringComparison.OrdinalIgnoreCase) &&
+                             (colName.Contains("Single Core", StringComparison.OrdinalIgnoreCase) || colName.Contains("1C", StringComparison.OrdinalIgnoreCase)))
+                        singleCoreCol = colName;
+                    else if (colName.Contains(methodFilter, StringComparison.OrdinalIgnoreCase) &&
+                             (colName.Contains("Twin Core", StringComparison.OrdinalIgnoreCase) || colName.Contains("2C", StringComparison.OrdinalIgnoreCase)))
+                        twinCoreCol = colName;
+                    else if (colName.Contains(methodFilter, StringComparison.OrdinalIgnoreCase) &&
+                             (colName.Contains("3/3.5/4 Core", StringComparison.OrdinalIgnoreCase) ||
                               colName.Contains("3/3.5/4C", StringComparison.OrdinalIgnoreCase) ||
                               colName.Contains("3 Core", StringComparison.OrdinalIgnoreCase)))
-                        threeFourCoreColIdx = i;
+                        threeFourCoreCol = colName;
                 }
 
-                if (sizeColIdx == -1)
+                if (sizeCol == null)
                 {
                     Console.WriteLine($"Warning: Could not find Size column in {tableName}");
                     return;
                 }
 
-                // Read all rows
-                while (reader.Read())
+                foreach (var row in table.Rows)
                 {
-                    string sizeStr = reader[sizeColIdx]?.ToString();
+                    string sizeStr = row.GetValueOrDefault(sizeCol, string.Empty);
                     if (string.IsNullOrWhiteSpace(sizeStr)) continue;
+                    if (!double.TryParse(sizeStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double size)) continue;
 
-                    // Parse size (handle both numeric and string formats like "4")
-                    if (!double.TryParse(sizeStr, out double size))
-                        continue;
-
-                    // Parse and store current ratings for each core type
-                    if (singleCoreColIdx >= 0)
-                    {
-                        string currentStr = reader[singleCoreColIdx]?.ToString();
-                        if (int.TryParse(currentStr, out int current))
-                            materialDict["Single Core"][size] = current;
-                    }
-
-                    if (twinCoreColIdx >= 0)
-                    {
-                        string currentStr = reader[twinCoreColIdx]?.ToString();
-                        if (int.TryParse(currentStr, out int current))
-                            materialDict["Twin Core"][size] = current;
-                    }
-
-                    if (threeFourCoreColIdx >= 0)
-                    {
-                        string currentStr = reader[threeFourCoreColIdx]?.ToString();
-                        if (int.TryParse(currentStr, out int current))
-                            materialDict["3-4 Core"][size] = current;
-                    }
+                    if (singleCoreCol != null && int.TryParse(row.GetValueOrDefault(singleCoreCol, string.Empty), out int c1))
+                        materialDict["Single Core"][size] = c1;
+                    if (twinCoreCol != null && int.TryParse(row.GetValueOrDefault(twinCoreCol, string.Empty), out int c2))
+                        materialDict["Twin Core"][size] = c2;
+                    if (threeFourCoreCol != null && int.TryParse(row.GetValueOrDefault(threeFourCoreCol, string.Empty), out int c34))
+                        materialDict["3-4 Core"][size] = c34;
                 }
 
                 result[conductorName] = materialDict;
@@ -499,47 +563,27 @@ namespace Sayanho.Core.Logic
         public static Dictionary<double, int> LoadWireCapacityTable()
         {
             var result = new Dictionary<double, int>();
-            
             if (!initialized) return result;
-
-            using var conn = OpenConnection();
 
             try
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT * FROM \"24\""; // Sheet 24 contains Current Capacity of Copper Wire
-                using var reader = cmd.ExecuteReader();
+                var table = GetCachedTable("24");
+                string? sizeCol = table.Columns.FirstOrDefault(c => c.Contains("Size", StringComparison.OrdinalIgnoreCase));
+                string? currentCol = table.Columns.FirstOrDefault(c =>
+                    c.Contains("Current", StringComparison.OrdinalIgnoreCase) && c.Contains("Capacity", StringComparison.OrdinalIgnoreCase));
 
-                // Get column indices
-                int sizeColIdx = -1;
-                int currentColIdx = -1;
-
-                for (int i = 0; i < reader.FieldCount; i++)
-                {
-                    string colName = reader.GetName(i);
-                    if (colName.Contains("Size", StringComparison.OrdinalIgnoreCase))
-                        sizeColIdx = i;
-                    else if (colName.Contains("Current", StringComparison.OrdinalIgnoreCase) && 
-                             colName.Contains("Capacity", StringComparison.OrdinalIgnoreCase))
-                        currentColIdx = i;
-                }
-
-                if (sizeColIdx == -1 || currentColIdx == -1)
+                if (sizeCol == null || currentCol == null)
                 {
                     Console.WriteLine("Warning: Could not find Size or Current Capacity columns in wire table");
                     return result;
                 }
 
-                // Read all rows
-                while (reader.Read())
+                foreach (var row in table.Rows)
                 {
-                    string sizeStr = reader[sizeColIdx]?.ToString();
-                    string currentStr = reader[currentColIdx]?.ToString();
-                    
-                    if (string.IsNullOrWhiteSpace(sizeStr) || string.IsNullOrWhiteSpace(currentStr))
-                        continue;
-
-                    if (double.TryParse(sizeStr, out double size) && int.TryParse(currentStr, out int current))
+                    string sizeStr = row.GetValueOrDefault(sizeCol, string.Empty);
+                    string currentStr = row.GetValueOrDefault(currentCol, string.Empty);
+                    if (double.TryParse(sizeStr, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double size) &&
+                        int.TryParse(currentStr, out int current))
                     {
                         result[size] = current;
                     }

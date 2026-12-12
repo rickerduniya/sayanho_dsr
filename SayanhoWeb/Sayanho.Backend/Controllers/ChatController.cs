@@ -120,8 +120,17 @@ namespace Sayanho.Backend.Controllers
             }
 
             var query = request.Query.Trim();
-            var prohibitedTerms = new[] { ";", "ATTACH", "DETACH", "PRAGMA", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "VACUUM" };
-            if (!query.StartsWith("SELECT", System.StringComparison.OrdinalIgnoreCase) || prohibitedTerms.Any(term => query.Contains(term, System.StringComparison.OrdinalIgnoreCase)))
+            bool startsWithSelect = System.Text.RegularExpressions.Regex.IsMatch(
+                query, @"^SELECT\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            bool hasProhibitedStatement = query.Contains(';') ||
+                query.Contains("--") ||
+                query.Contains("/*") ||
+                System.Text.RegularExpressions.Regex.IsMatch(
+                    query,
+                    @"\b(ATTACH|DETACH|PRAGMA|INSERT|UPDATE|DELETE|DROP|ALTER|VACUUM|CREATE|REPLACE|REINDEX)\b",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+            if (!startsWithSelect || hasProhibitedStatement)
             {
                 return BadRequest(new { message = "Only a single read-only SELECT query is allowed." });
             }
@@ -129,6 +138,11 @@ namespace Sayanho.Backend.Controllers
             try
             {
                 using var conn = DatabaseLoader.OpenConnection();
+                using (var pragmaCmd = conn.CreateCommand())
+                {
+                    pragmaCmd.CommandText = "PRAGMA query_only = ON;";
+                    pragmaCmd.ExecuteNonQuery();
+                }
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = query;
                 cmd.CommandTimeout = 5;

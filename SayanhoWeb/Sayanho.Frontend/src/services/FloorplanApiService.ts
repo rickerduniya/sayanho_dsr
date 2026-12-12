@@ -749,6 +749,7 @@ export const FloorplanApiService = {
             ocrLang?: string;
             ocrPsm?: number;
             ocrScale?: number;
+            signal?: AbortSignal;
         }
     ): Promise<DetectedLayout> => {
         const formData = new FormData();
@@ -796,7 +797,8 @@ export const FloorplanApiService = {
 
             const response = await fetchWithRetry(API_URL, {
                 method: 'POST',
-                body: formData
+                body: formData,
+                signal: options?.signal
             });
 
             const data: ApiResponse = await response.json();
@@ -867,15 +869,26 @@ export const FloorplanApiService = {
  */
 async function fetchWithRetry(url: string, options: RequestInit, retries = 3, timeoutMs = 60000): Promise<Response> {
     const startTime = Date.now();
+    const externalSignal = options.signal;
 
     for (let i = 0; i < retries; i++) {
-        try {
-            // Check for overall timeout
-            if (Date.now() - startTime > timeoutMs) {
-                throw new Error("Request timed out waiting for service to wake up.");
-            }
+        if (externalSignal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+        }
 
-            const response = await fetch(url, options);
+        const attemptController = new AbortController();
+        const elapsed = Date.now() - startTime;
+        const remaining = timeoutMs - elapsed;
+        if (remaining <= 0) {
+            throw new Error("Request timed out waiting for service to wake up.");
+        }
+
+        const onExternalAbort = () => attemptController.abort();
+        externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+        const attemptTimeout = setTimeout(() => attemptController.abort(), Math.min(45000, remaining));
+
+        try {
+            const response = await fetch(url, { ...options, signal: attemptController.signal });
 
             // Transient errors (Space waking up / gateway issues)
             if (response.status === 502 || response.status === 503 || response.status === 504) {
@@ -898,9 +911,15 @@ async function fetchWithRetry(url: string, options: RequestInit, retries = 3, ti
             return response;
 
         } catch (err: any) {
+            if (externalSignal?.aborted || err?.name === 'AbortError') {
+                if (externalSignal?.aborted) throw err;
+            }
             if (i === retries - 1) throw err;
             console.warn(`Fetch error (attempt ${i + 1}/${retries}):`, err);
             await new Promise(r => setTimeout(r, 2000));
+        } finally {
+            clearTimeout(attemptTimeout);
+            externalSignal?.removeEventListener('abort', onExternalAbort);
         }
     }
 

@@ -7,6 +7,7 @@
 
 import { CanvasSheet, CanvasItem, Connector } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
+import { findAllIncompatibleConnectors } from './PhaseCompatibility';
 
 export interface LoadAnalysis {
     totalPower: number;
@@ -291,10 +292,11 @@ export class DiagramContextBuilder {
         const getDir = (it: CanvasItem) => (getPortalMeta(it)['Direction'] || getPortalMeta(it)['direction'] || '').toLowerCase();
         const getNetId = (it: CanvasItem) => (getPortalMeta(it)['NetId'] || getPortalMeta(it)['netId'] || '').trim();
 
+        const allPortals: CanvasItem[] = [];
+        const portalConnCount = new Map<string, number>();
+
         for (const sheet of sheets) {
             const itemById = new Map(sheet.canvasItems.map(i => [i.uniqueID, i] as const));
-
-            const portalConnCount = new Map<string, number>();
 
             sheet.storedConnectors.forEach((c, idx) => {
                 const sid = c.sourceItem?.uniqueID;
@@ -304,51 +306,62 @@ export class DiagramContextBuilder {
                     return;
                 }
 
-                const src = itemById.get(sid) || c.sourceItem;
-                const dst = itemById.get(tid) || c.targetItem;
+                const src = itemById.get(sid);
+                const dst = itemById.get(tid);
 
                 if (!src) warnings.push(`[${sheet.name}] Connector ${idx}: source item not found in sheet items`);
                 if (!dst) warnings.push(`[${sheet.name}] Connector ${idx}: target item not found in sheet items`);
 
-                if (src?.name === 'Portal' && dst?.name === 'Portal') {
+                const resolvedSrc = src || c.sourceItem;
+                const resolvedDst = dst || c.targetItem;
+
+                if (resolvedSrc?.name === 'Portal' && resolvedDst?.name === 'Portal') {
                     errors.push(`[${sheet.name}] Connector ${idx}: portal-to-portal is not allowed`);
                 }
 
-                if (src?.connectionPoints && !src.connectionPoints[c.sourcePointKey]) {
+                if (resolvedSrc?.connectionPoints && !resolvedSrc.connectionPoints[c.sourcePointKey]) {
                     errors.push(`[${sheet.name}] Connector ${idx}: invalid sourcePointKey ${c.sourcePointKey}`);
                 }
-                if (dst?.connectionPoints && !dst.connectionPoints[c.targetPointKey]) {
+                if (resolvedDst?.connectionPoints && !resolvedDst.connectionPoints[c.targetPointKey]) {
                     errors.push(`[${sheet.name}] Connector ${idx}: invalid targetPointKey ${c.targetPointKey}`);
                 }
 
-                [src, dst].forEach(it => {
+                [resolvedSrc, resolvedDst].forEach(it => {
                     if (!it || it.name !== 'Portal') return;
                     portalConnCount.set(it.uniqueID, (portalConnCount.get(it.uniqueID) || 0) + 1);
                 });
             });
 
-            portalConnCount.forEach((count, portalId) => {
-                if (count > 1) {
-                    errors.push(`[${sheet.name}] Portal ${portalId.substring(0, 8)}: has ${count} connectors (max 1)`);
-                }
+            // Phase compatibility checks per sheet
+            const phaseIssues = findAllIncompatibleConnectors(sheet.storedConnectors, sheet.canvasItems);
+            phaseIssues.forEach(issue => {
+                errors.push(`[${sheet.name}] Phase incompatibility: ${issue.error}`);
             });
 
-            const portals = sheet.canvasItems.filter(i => i.name === 'Portal');
-            const byNet = new Map<string, CanvasItem[]>();
-            portals.forEach(p => {
-                const netId = getNetId(p);
-                if (!netId) return;
-                if (!byNet.has(netId)) byNet.set(netId, []);
-                byNet.get(netId)!.push(p);
-            });
-            byNet.forEach((arr, netId) => {
-                if (arr.length !== 2) warnings.push(`[${sheet.name}] NetId ${netId}: expected 2 portals, found ${arr.length}`);
-                const dirs = arr.map(getDir).filter(Boolean);
-                if (dirs.length > 0 && !(dirs.includes('in') && dirs.includes('out'))) {
-                    warnings.push(`[${sheet.name}] NetId ${netId}: expected one in and one out portal`);
-                }
-            });
+            allPortals.push(...sheet.canvasItems.filter(i => i.name === 'Portal'));
         }
+
+        portalConnCount.forEach((count, portalId) => {
+            if (count > 1) {
+                errors.push(`Portal ${portalId.substring(0, 8)}: has ${count} connectors (max 1)`);
+            }
+        });
+
+        // Cross-sheet Portal NetId pairing check
+        const byNet = new Map<string, CanvasItem[]>();
+        allPortals.forEach(p => {
+            const netId = getNetId(p);
+            if (!netId) return;
+            if (!byNet.has(netId)) byNet.set(netId, []);
+            byNet.get(netId)!.push(p);
+        });
+        byNet.forEach((arr, netId) => {
+            if (arr.length !== 2) warnings.push(`Portal NetId ${netId}: expected 2 portals across diagram, found ${arr.length}`);
+            const dirs = arr.map(getDir).filter(Boolean);
+            if (dirs.length > 0 && !(dirs.includes('in') && dirs.includes('out'))) {
+                warnings.push(`Portal NetId ${netId}: expected one in and one out portal`);
+            }
+        });
 
         return { isValid: errors.length === 0, errors, warnings };
     }
@@ -369,18 +382,43 @@ export class DiagramContextBuilder {
             itemBreakdown: []
         };
 
+        const isLoadItem = (name: string) =>
+            !!name && name !== 'Source' && name !== 'Portal' && name !== 'UPS' &&
+            !/db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set|earth|cable tray|lightning/i.test(name);
+
+        const parseLoadWatts = (item: CanvasItem): number => {
+            const props = (item.properties?.[0] || {}) as Record<string, string>;
+            const keys = ['Power / Sweep', 'Power', 'Wattage / Spec', 'Wattage', 'Capacity / Spec', 'Capacity & Stops', 'Capacity'];
+            for (const k of keys) {
+                const raw = props[k];
+                if (!raw || !raw.trim()) continue;
+                const primary = raw.split(',')[0];
+                const nums = (primary.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !isNaN(n) && n > 0);
+                const fallback = nums.length ? nums : (raw.replace(/,/g, '').match(/\d+(?:\.\d+)?/g) || []).map(Number).filter(n => !isNaN(n) && n > 0);
+                if (!fallback.length) continue;
+                let val = primary.includes('-') && nums.length >= 2 ? Math.max(...nums) : fallback[0];
+                if (/\bkW\b/i.test(raw)) val *= 1000;
+                else if (/\bkVA\b/i.test(raw)) val *= 1000 * ApplicationSettings.getPowerFactor(item.name);
+                else if (/\bHP\b/i.test(raw)) val *= 746;
+                else if (/\b(?:TR|Ton(?:s)?)\b/i.test(raw)) val *= 1500;
+                if (val > 0) return val;
+            }
+            return 0;
+        };
+
         sheets.forEach(sheet => {
             sheet.canvasItems.forEach(item => {
+                if (!isLoadItem(item.name)) return;
                 const props = item.properties?.[0] || {};
-                const powerStr = props['Power'] || props['Power / Sweep'] || props['Wattage / Spec'] || '';
+                const power = parseLoadWatts(item);
 
-                if (powerStr) {
-                    const power = parseFloat(powerStr.replace(/,/g, '').split(/\s+/)[0]) || 0;
+                if (power > 0) {
                     const phase = props['Phase'] || 'unassigned';
                     const diversification = ApplicationSettings.getDiversificationFactor(item.name);
+                    const powerFactor = ApplicationSettings.getPowerFactor(item.name);
                     const effectivePower = power * diversification;
-                    const voltage = phase === 'ALL' ? Math.sqrt(3) * 415 : 230;
-                    const current = effectivePower / voltage;
+                    const denom = (phase === 'ALL' ? Math.sqrt(3) * 415 : 230) * powerFactor;
+                    const current = effectivePower / denom;
 
                     result.totalPower += effectivePower;
                     result.totalCurrent += current;
@@ -396,15 +434,14 @@ export class DiagramContextBuilder {
                         result.perPhase[phase].current += current;
                         result.perPhase[phase].items.push(item.name);
                     } else if (phase === 'ALL') {
-                        // 3-phase load is divided equally
+                        // Balanced 3-phase load splits power across 3 phases; `current` is already line current
                         const perPhasePower = effectivePower / 3;
-                        const perPhaseCurrent = current / 3;
                         result.perPhase.R.power += perPhasePower;
-                        result.perPhase.R.current += perPhaseCurrent;
+                        result.perPhase.R.current += current;
                         result.perPhase.Y.power += perPhasePower;
-                        result.perPhase.Y.current += perPhaseCurrent;
+                        result.perPhase.Y.current += current;
                         result.perPhase.B.power += perPhasePower;
-                        result.perPhase.B.current += perPhaseCurrent;
+                        result.perPhase.B.current += current;
                     } else {
                         result.perPhase.unassigned.power += effectivePower;
                         result.perPhase.unassigned.current += current;
@@ -466,9 +503,9 @@ export class DiagramContextBuilder {
     /**
      * Get cable size recommendation based on current
      */
-    static getCableRecommendation(current: number, phases: string = '1-phase'): CableRecommendation {
-        const is3Phase = phases.includes('3');
-        const effectiveCurrent = is3Phase ? current / 1.732 : current;
+    static getCableRecommendation(current: number, _phases: string = '1-phase'): CableRecommendation {
+        // `current` is already per-conductor line current (never divide by sqrt(3))
+        const effectiveCurrent = Math.max(0, current);
 
         const options: CableRecommendation['options'] = [];
         let recommended = '';

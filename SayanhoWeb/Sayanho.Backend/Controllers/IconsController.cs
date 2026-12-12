@@ -17,20 +17,21 @@ namespace Sayanho.Backend.Controllers
         [HttpGet("{*fileName}")]
         public IActionResult GetIcon(string fileName)
         {
-            if (string.IsNullOrEmpty(fileName))
+            if (string.IsNullOrWhiteSpace(fileName) || fileName.Contains("..") || Path.IsPathRooted(fileName))
             {
-                return BadRequest("Filename is required.");
+                return BadRequest("Invalid filename.");
             }
 
-            // Decode the filename just in case, though ASP.NET Core usually handles it
-            fileName = System.Net.WebUtility.UrlDecode(fileName);
+            // Normalize relative separators without double-URL-decoding
+            string sanitized = fileName.Replace('\\', '/').TrimStart('/');
 
             // Try wwwroot/icons first (standard production path)
-            var wwwrootIconsPath = Path.Combine(_env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot"), "icons");
-            var wwwrootFilePath = Path.Combine(wwwrootIconsPath, fileName);
+            var wwwrootIconsPath = Path.GetFullPath(Path.Combine(_env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot"), "icons"));
+            var wwwrootPrefix = wwwrootIconsPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var wwwrootFilePath = Path.GetFullPath(Path.Combine(wwwrootIconsPath, sanitized));
 
-            // Security check for wwwroot path
-            if (Path.GetFullPath(wwwrootFilePath).StartsWith(Path.GetFullPath(wwwrootIconsPath), StringComparison.OrdinalIgnoreCase))
+            // Security check enforcing directory boundary
+            if (wwwrootFilePath.StartsWith(wwwrootPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 if (System.IO.File.Exists(wwwrootFilePath))
                 {
@@ -42,10 +43,11 @@ namespace Sayanho.Backend.Controllers
 
             // Fallback to external icons directory (for local development compatibility)
             var externalIconsPath = Path.GetFullPath(Path.Combine(_env.ContentRootPath, "../../Sayanho - C# version/icons"));
-            var externalFilePath = Path.Combine(externalIconsPath, fileName);
+            var externalPrefix = externalIconsPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            var externalFilePath = Path.GetFullPath(Path.Combine(externalIconsPath, sanitized));
 
-            // Security check for external path
-            if (!Path.GetFullPath(externalFilePath).StartsWith(externalIconsPath, StringComparison.OrdinalIgnoreCase))
+            // Security check enforcing directory boundary
+            if (!externalFilePath.StartsWith(externalPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 return BadRequest("Invalid file path.");
             }

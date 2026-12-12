@@ -6,6 +6,7 @@ import { createPortal as reactCreatePortal } from 'react-dom';
 import { Stage, Layer, Rect, Line, Group, Circle, Text, Image as KonvaImage } from 'react-konva';
 import { useLayoutStore } from '../store/useLayoutStore';
 import { useStore } from '../store/useStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useTheme } from '../context/ThemeContext';
 import {
     Wall,
@@ -249,6 +250,8 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
 
     // Layout store
     const {
+        floorPlans,
+        activeFloorPlanId,
         getCurrentFloorPlan,
         drawingState,
         setActiveTool,
@@ -273,17 +276,50 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
         updateViewport,
         updateFloorPlan,
         takeSnapshot,
-        // Staging components
         removeStagingComponent,
         markStagingComponentPlaced,
         isStagingComponentPlaced,
-        // CPWD Layer visibility & overlays
         visibleLayers,
         showFireAlarmCoverage,
-        // OCR Settings
         ocrSettings,
         setOcrSettings
-    } = useLayoutStore();
+    } = useLayoutStore(useShallow(s => ({
+        floorPlans: s.floorPlans,
+        activeFloorPlanId: s.activeFloorPlanId,
+        getCurrentFloorPlan: s.getCurrentFloorPlan,
+        drawingState: s.drawingState,
+        setActiveTool: s.setActiveTool,
+        setSelectedComponentType: s.setSelectedComponentType,
+        addWall: s.addWall,
+        updateWall: s.updateWall,
+        addRoom: s.addRoom,
+        updateRoom: s.updateRoom,
+        addDoor: s.addDoor,
+        updateDoor: s.updateDoor,
+        addWindow: s.addWindow,
+        updateWindow: s.updateWindow,
+        addComponent: s.addComponent,
+        addComponentWithId: s.addComponentWithId,
+        addConnection: s.addConnection,
+        updateConnection: s.updateConnection,
+        selectedElementIds: s.selectedElementIds,
+        selectElement: s.selectElement,
+        selectElements: s.selectElements,
+        clearSelection: s.clearSelection,
+        deleteSelected: s.deleteSelected,
+        updateViewport: s.updateViewport,
+        updateFloorPlan: s.updateFloorPlan,
+        takeSnapshot: s.takeSnapshot,
+        removeStagingComponent: s.removeStagingComponent,
+        markStagingComponentPlaced: s.markStagingComponentPlaced,
+        isStagingComponentPlaced: s.isStagingComponentPlaced,
+        visibleLayers: s.visibleLayers,
+        showFireAlarmCoverage: s.showFireAlarmCoverage,
+        ocrSettings: s.ocrSettings,
+        setOcrSettings: s.setOcrSettings
+    })));
+    void floorPlans;
+    void activeFloorPlanId;
 
     const { showOcr, minConfidence: ocrMinConfidence, query: ocrQuery, showBoxes: showOcrBoxes } = ocrSettings;
 
@@ -447,7 +483,7 @@ export const LayoutCanvas = forwardRef<LayoutCanvasRef, LayoutCanvasProps>(({
 
     // PHASE 3.1: Read SLD connectors for Magic Wire feature
     // Include ALL sheets to support cross-sheet connections
-    const { sheets, addConnector } = useStore();
+    const { sheets, addConnector } = useStore(useShallow(s => ({ sheets: s.sheets, addConnector: s.addConnector })));
     const sldConnectors = sheets.flatMap(s => s.storedConnectors);
     const sldItems = sheets.flatMap(s => s.canvasItems);
 

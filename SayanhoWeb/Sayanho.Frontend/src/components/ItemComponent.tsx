@@ -28,7 +28,104 @@ interface ItemComponentProps {
 
 import { useTheme } from '../context/ThemeContext';
 
-export const ItemComponent: React.FC<ItemComponentProps> = ({
+const sharedThemedImageCache = new Map<string, Promise<HTMLImageElement | null>>();
+let sharedPointIconsPromise: Promise<{ inImg: HTMLImageElement | null; outImg: HTMLImageElement | null }> | null = null;
+
+function getSharedPointIcons() {
+    if (!sharedPointIconsPromise) {
+        sharedPointIconsPromise = Promise.all([
+            new Promise<HTMLImageElement | null>((resolve) => {
+                const img = new window.Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => resolve(null);
+                img.src = '/assets/in_point.png';
+            }),
+            new Promise<HTMLImageElement | null>((resolve) => {
+                const img = new window.Image();
+                img.onload = () => resolve(img);
+                img.onerror = () => resolve(null);
+                img.src = '/assets/out_point.png';
+            })
+        ]).then(([inImg, outImg]) => ({ inImg, outImg }));
+    }
+    return sharedPointIconsPromise;
+}
+
+function getOrBuildThemedSvgImage(key: string, loadRawSvg: () => Promise<string>, theme: string): Promise<HTMLImageElement | null> {
+    const existing = sharedThemedImageCache.get(key);
+    if (existing) return existing;
+
+    const promise = (async () => {
+        try {
+            let svgString = await loadRawSvg();
+            if (!svgString) return null;
+            try {
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(svgString, "image/svg+xml");
+                const elements = doc.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse, text');
+                const targetColor = theme === 'dark' ? '#ffffff' : '#000000';
+
+                elements.forEach(el => {
+                    const fill = el.getAttribute('fill');
+                    const stroke = el.getAttribute('stroke');
+                    const style = el.getAttribute('style') || '';
+                    const fillLower = (fill || '').trim().toLowerCase();
+                    const strokeLower = (stroke || '').trim().toLowerCase();
+
+                    if (fillLower === 'white' || fillLower === '#ffffff' || fillLower === '#fff') {
+                        el.setAttribute('fill', 'none');
+                    }
+                    if (strokeLower === 'black' || strokeLower === '#000000' || strokeLower === '#000' || strokeLower === '#111') {
+                        el.setAttribute('stroke', targetColor);
+                    }
+                    if (/stroke:\s*(black|#000000|#000|#111)/i.test(style)) {
+                        el.setAttribute('style', style.replace(/stroke:\s*(black|#000000|#000|#111)/gi, `stroke:${targetColor}`));
+                    }
+                    if (fillLower === 'black' || fillLower === '#000000' || fillLower === '#000' || fillLower === '#111') {
+                        el.setAttribute('fill', targetColor);
+                    }
+                    if (/fill:\s*(black|#000000|#000|#111)/i.test(style)) {
+                        el.setAttribute('style', style.replace(/fill:\s*(black|#000000|#000|#111)/gi, `fill:${targetColor}`));
+                    }
+                    if (!fill && !stroke && !/fill:/i.test(style) && !/stroke:/i.test(style)) {
+                        el.setAttribute('fill', targetColor);
+                    }
+                });
+
+                svgString = new XMLSerializer().serializeToString(doc);
+            } catch (e) {
+                console.error('[ItemComponent] SVG parsing error:', e);
+            }
+
+            const blob = new Blob([svgString], { type: 'image/svg+xml' });
+            const blobUrl = URL.createObjectURL(blob);
+            return await new Promise<HTMLImageElement | null>((resolve) => {
+                const img = new window.Image();
+                img.crossOrigin = 'Anonymous';
+                img.onload = () => {
+                    URL.revokeObjectURL(blobUrl);
+                    resolve(img);
+                };
+                img.onerror = () => {
+                    URL.revokeObjectURL(blobUrl);
+                    resolve(null);
+                };
+                img.src = blobUrl;
+            });
+        } catch {
+            return null;
+        }
+    })();
+
+    if (sharedThemedImageCache.size > 250) {
+        const oldestKey = sharedThemedImageCache.keys().next().value;
+        if (oldestKey !== undefined) sharedThemedImageCache.delete(oldestKey);
+    }
+    sharedThemedImageCache.set(key, promise);
+    return promise;
+}
+
+const ItemComponentBase: React.FC<ItemComponentProps> = ({
     item,
     isSelected,
     onSelect,
@@ -50,135 +147,50 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
     const [image, setImage] = useState<HTMLImageElement | null>(null);
     const [inPointImg, setInPointImg] = useState<HTMLImageElement | null>(null);
     const [outPointImg, setOutPointImg] = useState<HTMLImageElement | null>(null);
-    const imageRef = useRef<HTMLImageElement | null>(null);
     const groupRef = useRef<any>(null);
-    const transformerRef = useRef<any>(null);
 
     useEffect(() => {
-        const loadPointIcons = () => {
-            const inImg = new window.Image();
-            inImg.src = '/assets/in_point.png';
-            inImg.onload = () => setInPointImg(inImg);
-
-            const outImg = new window.Image();
-            outImg.src = '/assets/out_point.png';
-            outImg.onload = () => setOutPointImg(outImg);
-        };
-        loadPointIcons();
+        let active = true;
+        getSharedPointIcons().then(({ inImg, outImg }) => {
+            if (!active) return;
+            if (inImg) setInPointImg(inImg);
+            if (outImg) setOutPointImg(outImg);
+        });
+        return () => { active = false; };
     }, []);
 
     useEffect(() => {
         let isMounted = true;
-        const loadIcon = async () => {
+        const rawSourceKey = item.svgContent
+            ? `inline:${theme}:${item.svgContent.length}:${item.svgContent.slice(0, 64)}:${item.svgContent.slice(-64)}`
+            : `path:${theme}:${item.iconPath || ''}`;
+
+        getOrBuildThemedSvgImage(rawSourceKey, async () => {
+            if (item.svgContent) return item.svgContent;
+            if (!item.iconPath) return '';
+            const iconName = item.iconPath.split('/').pop();
+            const url = iconName ? encodeURI(api.getIconUrl(iconName)) : '';
+            if (!url) return '';
+            const cacheKey = CacheService.generateKey('icon_svg', { url });
+            const cachedSvg = CacheService.get<string>(cacheKey);
+            if (cachedSvg) return cachedSvg;
             try {
-                let src = '';
-                let svgString = '';
-
-                // 1. Get SVG Content (either from item or fetch)
-                if (item.svgContent) {
-                    svgString = item.svgContent;
-                } else if (item.iconPath) {
-                    const iconName = item.iconPath.split('/').pop();
-                    const url = iconName ? encodeURI(api.getIconUrl(iconName)) : '';
-
-                    if (url) {
-                        const cacheKey = CacheService.generateKey('icon_svg', { url });
-                        const cachedSvg = CacheService.get<string>(cacheKey);
-
-                        if (cachedSvg) {
-                            svgString = cachedSvg;
-                        } else {
-                            try {
-                                const resp = await fetch(url);
-                                if (resp.ok) {
-                                    svgString = await resp.text();
-                                    CacheService.set(cacheKey, svgString);
-                                }
-                            } catch (e) {
-                                console.error('[ItemComponent] Failed to fetch icon:', url, e);
-                            }
-                        }
-                    }
+                const resp = await fetch(url);
+                if (resp.ok) {
+                    const txt = await resp.text();
+                    CacheService.set(cacheKey, txt);
+                    return txt;
                 }
-
-
-                // 2. Modify SVG for Dark Mode if needed
-                if (svgString) {
-                    try {
-                        const parser = new DOMParser();
-                        const doc = parser.parseFromString(svgString, "image/svg+xml");
-                        // Select common SVG shapes and text (including ellipse for pedestal/pole icons)
-                        const elements = doc.querySelectorAll('path, circle, rect, line, polyline, polygon, ellipse, text');
-                        const targetColor = theme === 'dark' ? '#ffffff' : '#000000';
-
-                        elements.forEach(el => {
-                            const fill = el.getAttribute('fill');
-                            const stroke = el.getAttribute('stroke');
-                            const style = el.getAttribute('style') || '';
-                            const fillLower = (fill || '').trim().toLowerCase();
-                            const strokeLower = (stroke || '').trim().toLowerCase();
-
-                            // 1. Remove white background fills
-                            if (fillLower === 'white' || fillLower === '#ffffff' || fillLower === '#fff') {
-                                el.setAttribute('fill', 'none');
-                            }
-
-                            // 2. Replace black/dark strokes with target color
-                            if (strokeLower === 'black' || strokeLower === '#000000' || strokeLower === '#000' || strokeLower === '#111') {
-                                el.setAttribute('stroke', targetColor);
-                            }
-                            if (/stroke:\s*(black|#000000|#000|#111)/i.test(style)) {
-                                el.setAttribute('style', style.replace(/stroke:\s*(black|#000000|#000|#111)/gi, `stroke:${targetColor}`));
-                            }
-
-                            // 3. Replace black/dark fills with target color (case-insensitive: handles fill="Black")
-                            if (fillLower === 'black' || fillLower === '#000000' || fillLower === '#000' || fillLower === '#111') {
-                                el.setAttribute('fill', targetColor);
-                            }
-                            if (/fill:\s*(black|#000000|#000|#111)/i.test(style)) {
-                                el.setAttribute('style', style.replace(/fill:\s*(black|#000000|#000|#111)/gi, `fill:${targetColor}`));
-                            }
-
-                            // 4. Handle implicit default fill (which is black)
-                            // If an element has NO fill and NO stroke defined, SVG defaults to black fill.
-                            if (!fill && !stroke && !/fill:/i.test(style) && !/stroke:/i.test(style)) {
-                                el.setAttribute('fill', targetColor);
-                            }
-                        });
-
-                        svgString = new XMLSerializer().serializeToString(doc);
-                    } catch (e) {
-                        console.error('[ItemComponent] SVG parsing error:', e);
-                    }
-
-                    const blob = new Blob([svgString], { type: 'image/svg+xml' });
-                    src = URL.createObjectURL(blob);
-                }
-
-                // 3. Load Image
-                if (src && isMounted) {
-                    const img = new window.Image();
-                    img.crossOrigin = 'Anonymous';
-                    img.onload = () => {
-                        if (isMounted) {
-                            setImage(img);
-                            imageRef.current = img;
-                        }
-                    };
-                    img.src = src;
-                }
-            } catch (error) {
-                console.error('[ItemComponent] Error loading icon for', item.name, error);
+            } catch (e) {
+                console.error('[ItemComponent] Failed to fetch icon:', url, e);
             }
-        };
-
-        loadIcon();
+            return '';
+        }, theme).then((img) => {
+            if (isMounted && img) setImage(img);
+        });
 
         return () => {
             isMounted = false;
-            if (imageRef.current && imageRef.current.src.startsWith('blob:')) {
-                URL.revokeObjectURL(imageRef.current.src);
-            }
         };
     }, [item.svgContent, item.iconPath, item.name, theme]);
 
@@ -291,11 +303,23 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
                             e.cancelBubble = true;
                             onConnectionPointClick?.(key, e);
                         }}
+                        onTap={(e) => {
+                            e.cancelBubble = true;
+                            onConnectionPointClick?.(key, e);
+                        }}
                         onMouseDown={(e) => {
                             e.cancelBubble = true;
                             onConnectionPointMouseDown?.(key, e);
                         }}
+                        onTouchStart={(e) => {
+                            e.cancelBubble = true;
+                            onConnectionPointMouseDown?.(key, e);
+                        }}
                         onMouseUp={(e) => {
+                            e.cancelBubble = true;
+                            onConnectionPointMouseUp?.(key, e);
+                        }}
+                        onTouchEnd={(e) => {
                             e.cancelBubble = true;
                             onConnectionPointMouseUp?.(key, e);
                         }}
@@ -361,3 +385,5 @@ export const ItemComponent: React.FC<ItemComponentProps> = ({
         </Group>
     );
 };
+
+export const ItemComponent = React.memo(ItemComponentBase);

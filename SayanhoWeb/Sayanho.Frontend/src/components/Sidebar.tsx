@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStore } from '../store/useStore';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
 import { ItemData, CanvasItem } from '../types';
@@ -32,7 +33,14 @@ const getItemCategory = (name: string): string => {
 };
 
 export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
-    const { addItem, sheets, activeSheetId, stagingItems, removeStagingItem, isStagingItemPlaced } = useStore();
+    const { addItem, sheets, activeSheetId, stagingItems, removeStagingItem, isStagingItemPlaced } = useStore(useShallow(s => ({
+        addItem: s.addItem,
+        sheets: s.sheets,
+        activeSheetId: s.activeSheetId,
+        stagingItems: s.stagingItems,
+        removeStagingItem: s.removeStagingItem,
+        isStagingItemPlaced: s.isStagingItemPlaced
+    })));
     const currentSheet = sheets.find(s => s.sheetId === activeSheetId);
 
     // Build lookup sets for efficient visibility filtering
@@ -203,7 +211,7 @@ export const Sidebar = ({ onItemAdded }: { onItemAdded?: () => void } = {}) => {
             }
 
             // Initialize Distribution Boards and CPWD components
-            if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System"].includes(newItem.name)) {
+            if (["HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch", "Point Switch Board", "Avg. 5A Switch Board", "VCB Panel", "Transformer", "DG Set", "Rising Mains", "Air Conditioning", "Fire Alarm System", "Earth Busbar"].includes(newItem.name)) {
                 if (!newItem.properties[0]) newItem.properties[0] = {};
                 if (["HTPN", "VTPN", "SPN DB"].includes(newItem.name)) {
                     let wayVal = newItem.properties[0]["Way"];

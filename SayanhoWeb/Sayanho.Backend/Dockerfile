@@ -21,9 +21,12 @@ RUN dotnet publish -c Release -o /app/out
 FROM mcr.microsoft.com/dotnet/aspnet:8.0
 WORKDIR /app
 COPY --from=build /app/out .
+RUN mkdir -p /app/Data && chown -R app:app /app
+USER app
 
 # Expose port (Render will set PORT environment variable)
 EXPOSE 5000
-ENV ASPNETCORE_URLS=http://+:5000
+ENV PORT=5000
+ENV ASPNETCORE_URLS=http://+:$PORT
 
 ENTRYPOINT ["dotnet", "Sayanho.Backend.dll"]

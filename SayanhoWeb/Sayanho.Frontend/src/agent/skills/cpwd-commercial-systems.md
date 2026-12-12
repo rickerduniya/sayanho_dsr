@@ -21,7 +21,7 @@ Use exact SLD / Layout items rather than generic placeholders:
 - **`bldc_ceiling_fan` (`BLDC Fan`, 35W)** — CPWD DSR Ch. 19 preferred default for offices, classrooms, bedrooms, living/dining areas. Ceiling-mounted; subject to the 1200 mm blade sweep check.
 - **`ac_ceiling_fan` (`Ceiling Fan`, 52–75W)** — Dept. SoR conventional ceiling fan when specified.
 - **`exhaust_fan` (`Exhaust Fan`, 40–65W)** — Mandatory on external boundary walls for `bathroom`, `toilet`, `kitchen`, `laundry`, battery/UPS rooms, and `substation_room`.
-- **`wall_fan` (`Wall Fan`, 55–85W)** — Wall-mounted oscillating air circulator (`purpose: "wall"`) for workshops, corridors, high-bay labs, semi-open verandas, and kitchens where ceiling sweep interferes with luminaires.
+- **`air_circulator` (`Wall Fan`, 55–85W)** — Wall-mounted oscillating air circulator (`purpose: "wall"`) for workshops, corridors, high-bay labs, semi-open verandas, and kitchens where ceiling sweep interferes with luminaires.
 - **`pedestal_fan` (`Pedestal Fan`, 60–85W)** — Floor-standing portable/spot air circulator placed near task zones or podiums.
 
 ---

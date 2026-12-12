@@ -3,6 +3,7 @@
 
 import React, { useState, useMemo } from 'react';
 import { useLayoutStore } from '../store/useLayoutStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useTheme } from '../context/ThemeContext';
 import {
     LAYOUT_COMPONENT_CATEGORIES,
@@ -26,11 +27,22 @@ const componentIconUrl = (def: LayoutComponentDef): string | null =>
 export const LayoutSidebar: React.FC<{ onComponentSelected?: () => void }> = ({ onComponentSelected }) => {
     const { theme, colors } = useTheme();
     const {
+        floorPlans,
+        activeFloorPlanId,
         setActiveTool,
         setSelectedComponentType,
         drawingState,
         getCurrentFloorPlan
-    } = useLayoutStore();
+    } = useLayoutStore(useShallow(s => ({
+        floorPlans: s.floorPlans,
+        activeFloorPlanId: s.activeFloorPlanId,
+        setActiveTool: s.setActiveTool,
+        setSelectedComponentType: s.setSelectedComponentType,
+        drawingState: s.drawingState,
+        getCurrentFloorPlan: s.getCurrentFloorPlan
+    })));
+    void floorPlans;
+    void activeFloorPlanId;
 
     const [searchQuery, setSearchQuery] = useState('');
     const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
