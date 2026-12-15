@@ -44,10 +44,12 @@ Before placing any AC or Geyser, scan the floor plan image for:
 - **Optional**: `dining` (only if separate from AC'd living room or requested).
 - **NEVER**: `kitchen`, `bathroom`, `toilet`, `corridor`, `staircase`, `balcony`, `veranda`, `terrace`, `storage`, `utility`, `laundry`, `parking`, `substation_room`.
 
-### C. Deterministic Wall-Selection Priority for Split AC / `ac_point`
-Score external walls visually in strict order:
-1. **Hard Gate — External Boundary Wall ONLY**: Read the chosen outdoor-facing wall's `W#` pill from the Tagged Working Plan and place via `roomId` + `wallTag: "W#"` + `offsetRatio` (short copper line + gravity condensate drain + no chasing internal walls). Also use `roomId` + `wallTag` + `offsetRatio` for `geyser_point` (`>= 0.6 m` away from `exhaust_fan` and shower head).
-   - *Interior Windowless Room Edge Case*: If a room genuinely has **zero** external walls, pick the partition wall closest to an exterior shaft/balcony/corridor and **flag explicitly** to the user that concealed copper + condensate drain piping is needed.
+### C. 3-Tier Wall-Selection Priority for Split AC / `ac_point`
+Score walls visually in strict tier order (or call `layout_suggest_positions_batch` with `purpose: "ac"`):
+1. **Tier 1 (Preferred) — External Boundary Wall with Clear Span**: Place via `roomId` + `wallTag: "W#"` + `offsetRatio` on an outdoor-facing wall with clear wall span (short copper line + direct external ODU drop + zero wall chasing). `window_ac` ALWAYS requires Tier 1.
+2. **Tier 2 (Permitted Fallback) — Internal Wall Touching an External Wall**: ONLY when every external wall of that room has **no clear span** (`>= 1.1 m` clear of full-span windows/doors and `>= 1.5 m` from any existing AC), you may place `split_ac` / `ac_point` on an internal wall segment that directly touches/intersects an external wall—mount it near that external corner (`<= 2.5 m`) so refrigerant & condensate piping exits cleanly to the ODU on the exterior wall.
+3. **Tier 3 (Blocked)**: Placing on an internal wall while an external wall still has clear space, or placing on an internal partition that does not touch any external wall (unless the room is a completely windowless core room, in which case flag concealed drain/copper routing).
+   - Also use `roomId` + `wallTag` + `offsetRatio` for `geyser_point` (`>= 0.6 m` away from `exhaust_fan` and shower head).
 2. **Throw-Axis Comfort (Bedrooms)**:
    - **Priority 1**: External wall **perpendicular to the bed** (airflow sweeps across the foot/middle of the bed without blasting sleepers' faces).
    - **Priority 2**: External wall **opposite the bed** (only if room length `>= 3.5 m` so airflow diffuses gently).
@@ -78,7 +80,7 @@ Score external walls visually in strict order:
 
 ## 4. Worked Examples (Good vs. Bad)
 - **GOOD**: 15 m² Master Bedroom with external walls on North (has window) and East (solid external wall), bed headboard on South, door on West → `ac_point` placed on **East external wall** (perpendicular to bed, `> 0.6 m` clear of any tube light, doesn't blow straight out the West door if positioned slightly North of door axis).
-- **BAD**: `ac_point` placed on the internal West partition wall shared with the corridor when East/North external walls exist → Violates external-wall copper/drain rule.
+- **BAD**: `ac_point` placed on an internal partition wall while external walls still have clear unobstructed space, or on an internal wall isolated from every exterior wall.
 - **BAD**: `geyser_point` placed in a WC-only powder room (`toilet`) without user request, or stacked 0.2 m next to the `exhaust_fan`.
 
 ---

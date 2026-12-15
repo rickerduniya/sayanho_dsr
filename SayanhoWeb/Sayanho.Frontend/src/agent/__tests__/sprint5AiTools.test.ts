@@ -404,4 +404,176 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         expect(sbOutside.error).toBeUndefined();
         expect(sbOutside.roomId).toBe('living_1');
     });
+
+    it('enforces 3-tier Split AC wall policy across placeComponent, suggestPositions, and validateLayout', () => {
+        // 4-room 5m x 4m + corridor layout @ 50 ppm:
+        // Bed-1 (0..200 x 0..200) has external North wall (w_north: y=0, 4m) and two internal walls:
+        //   w_east_part (x=200, y=0..200) touching w_north & w_south (Tier 2 valid)
+        //   w_inner_box (internal partition not touching any external wall: simulated via Room inside core)
+        const acPlan: FloorPlan = {
+            id: 'plan_ac_tiers',
+            name: 'AC Tiers Plan',
+            width: 600,
+            height: 450,
+            pixelsPerMeter: 50,
+            isScaleCalibrated: true,
+            walls: [
+                { id: 'w_bed_north', startPoint: { x: 0, y: 0 }, endPoint: { x: 200, y: 0 }, thickness: 10 },
+                { id: 'w_ext_right', startPoint: { x: 200, y: 0 }, endPoint: { x: 400, y: 0 }, thickness: 10 },
+                { id: 'w_far_east', startPoint: { x: 400, y: 0 }, endPoint: { x: 400, y: 350 }, thickness: 10 },
+                { id: 'w_far_south', startPoint: { x: 0, y: 350 }, endPoint: { x: 400, y: 350 }, thickness: 10 },
+                { id: 'w_far_west', startPoint: { x: 0, y: 0 }, endPoint: { x: 0, y: 350 }, thickness: 10 },
+                // Internal walls bordering core study (x: 80..280, y: 120..300) — only w_core_west reaches x=0? No, keep w_core completely detached from ext!
+                { id: 'w_bed_part_e', startPoint: { x: 200, y: 0 }, endPoint: { x: 200, y: 200 }, thickness: 10 },
+                { id: 'w_bed_part_s', startPoint: { x: 0, y: 200 }, endPoint: { x: 200, y: 200 }, thickness: 10 }
+            ],
+            rooms: [
+                {
+                    id: 'bed_1',
+                    name: 'Bed-01',
+                    type: 'bedroom',
+                    polygon: [{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 200 }, { x: 0, y: 200 }]
+                },
+                {
+                    id: 'hall_1',
+                    name: 'Hall',
+                    type: 'living_room',
+                    polygon: [
+                        { x: 200, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 350 },
+                        { x: 0, y: 350 }, { x: 0, y: 200 }, { x: 200, y: 200 }
+                    ]
+                }
+            ],
+            doors: [],
+            windows: [],
+            stairs: [],
+            components: [],
+            connections: [],
+            textItems: [],
+            viewportX: 0,
+            viewportY: 0,
+            scale: 1
+        };
+        useLayoutStore.setState({ floorPlans: [acPlan], activeFloorPlanId: acPlan.id });
+
+        const geom = layoutAgentTools.getPlanGeometry(acPlan.id);
+        const bedGeom = geom.rooms.find((r: any) => r.roomId === 'bed_1');
+        const extWalls = bedGeom.walls.filter((w: any) => w.isExternal);
+        const partEast = bedGeom.walls.find((w: any) => w.wallId === 'w_bed_part_e');
+        const partSouth = bedGeom.walls.find((w: any) => w.wallId === 'w_bed_part_s');
+        expect(extWalls.length).toBeGreaterThan(0);
+
+        // Tier 3a: While external walls still have clear space, split_ac on internal wall MUST fail
+        const tier3Rejected = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'bed_1',
+            wallTag: partEast.tag,
+            offsetRatio: 0.2
+        });
+        expect(tier3Rejected.error).toContain('external wall first');
+
+        // suggestPositions(purpose: 'ac') returns Tier 1 ('external') first
+        const sug1 = layoutAgentTools.suggestPositions({ roomId: 'bed_1', purpose: 'ac', count: 2 });
+        expect(sug1.placementTier).toBe('external');
+
+        // Block ALL external walls of bed_1 with full-span windows (leaving < 1.1m each side)
+        const updatedPlan = useLayoutStore.getState().floorPlans[0];
+        useLayoutStore.setState({
+            floorPlans: [{
+                ...updatedPlan,
+                windows: [
+                    { id: 'win_n', position: { x: 100, y: 0 }, width: 175, height: 20, wallId: 'w_bed_north' },
+                    { id: 'win_w', position: { x: 0, y: 100 }, width: 175, height: 20, wallId: 'w_far_west' }
+                ]
+            }],
+            activeFloorPlanId: acPlan.id
+        });
+
+        // suggester now switches cleanly to Tier 2 ('adjacent_to_external')
+        const sug2 = layoutAgentTools.suggestPositions({ roomId: 'bed_1', purpose: 'ac', count: 2 });
+        expect(sug2.placementTier).toBe('adjacent_to_external');
+        expect(sug2.oduExitWallTag).toBeTruthy();
+
+        // Tier 2: Internal wall touching external wall succeeds near the external corner (with metadata + no distance warning)
+        const tier2NearCorner = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'bed_1',
+            wallTag: partEast.tag,
+            offsetRatio: 0.2,
+            recommendedTR: 1.5
+        });
+        expect(tier2NearCorner.error).toBeUndefined();
+        expect(tier2NearCorner.placementTier).toBe('adjacent_to_external');
+        expect(tier2NearCorner.oduExitWallTag).toBeTruthy();
+        expect(tier2NearCorner.placementWarning).toBeUndefined();
+
+        // Placing > 2.5m from external junction on Tier-2 wall succeeds with a distance warning
+        const tier2FarCorner = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'bed_1',
+            wallTag: partSouth.tag,
+            offsetRatio: 0.85,
+            recommendedTR: 1.5
+        });
+        expect(tier2FarCorner.error).toBeUndefined();
+        expect(tier2FarCorner.placementWarning).toContain('external corner');
+
+        // Tier 3b: Internal wall that does NOT touch any external wall fails when touching fallback walls exist
+        const isolatedPlan: FloorPlan = {
+            id: 'plan_ac_isolated',
+            name: 'AC Isolated Partition Plan',
+            width: 500,
+            height: 450,
+            pixelsPerMeter: 50,
+            isScaleCalibrated: true,
+            walls: [
+                { id: 'w_north', startPoint: { x: 0, y: 0 }, endPoint: { x: 400, y: 0 }, thickness: 10 },
+                { id: 'w_east', startPoint: { x: 400, y: 0 }, endPoint: { x: 400, y: 350 }, thickness: 10 },
+                { id: 'w_south', startPoint: { x: 0, y: 350 }, endPoint: { x: 400, y: 350 }, thickness: 10 },
+                { id: 'w_west', startPoint: { x: 0, y: 0 }, endPoint: { x: 0, y: 350 }, thickness: 10 },
+                { id: 'w_study_w', startPoint: { x: 100, y: 150 }, endPoint: { x: 100, y: 350 }, thickness: 10 },
+                { id: 'w_study_e', startPoint: { x: 250, y: 150 }, endPoint: { x: 250, y: 350 }, thickness: 10 },
+                { id: 'w_study_n', startPoint: { x: 100, y: 150 }, endPoint: { x: 250, y: 150 }, thickness: 10 }
+            ],
+            rooms: [
+                {
+                    id: 'study_mid',
+                    name: 'Study Alcove',
+                    type: 'office',
+                    polygon: [{ x: 100, y: 150 }, { x: 250, y: 150 }, { x: 250, y: 350 }, { x: 100, y: 350 }]
+                },
+                {
+                    id: 'hall_wrap',
+                    name: 'Main Hall',
+                    type: 'living_room',
+                    polygon: [
+                        { x: 0, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 350 }, { x: 250, y: 350 },
+                        { x: 250, y: 150 }, { x: 100, y: 150 }, { x: 100, y: 350 }, { x: 0, y: 350 }
+                    ]
+                }
+            ],
+            doors: [],
+            windows: [
+                { id: 'win_study_s', position: { x: 175, y: 350 }, width: 120, height: 20, wallId: 'w_south' }
+            ],
+            stairs: [],
+            components: [],
+            connections: [],
+            textItems: [],
+            viewportX: 0,
+            viewportY: 0,
+            scale: 1
+        };
+        useLayoutStore.setState({ floorPlans: [isolatedPlan], activeFloorPlanId: isolatedPlan.id });
+        const isoGeom = layoutAgentTools.getPlanGeometry(isolatedPlan.id);
+        const studyGeom = isoGeom.rooms.find((r: any) => r.roomId === 'study_mid');
+        const isoNorthWall = studyGeom.walls.find((w: any) => w.wallId === 'w_study_n');
+        const tier3bRejected = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'study_mid',
+            wallTag: isoNorthWall.tag,
+            offsetRatio: 0.5
+        });
+        expect(tier3bRejected.error).toContain('does not touch any external wall');
+    });
 });

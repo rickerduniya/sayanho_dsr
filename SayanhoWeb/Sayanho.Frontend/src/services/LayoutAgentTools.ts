@@ -29,6 +29,7 @@ import {
     FloorPlan,
     LayoutComponent,
     LayoutComponentType,
+    Room,
     RoomType,
     ROOM_TYPES,
     Point,
@@ -53,6 +54,13 @@ import {
     resolveRoomRef,
     getWallMountCandidates,
     getExternalWallMountCandidates,
+    getAcWallMountCandidates,
+    getAvailableExternalAcSegments,
+    getExternalTouchingInternalAcSegments,
+    findTouchingExternalWalls,
+    minDistToExternalJunction,
+    getExternalWalls,
+    MAX_CORNER_DIST_M,
     getRoomDoorAdjacencies,
     getRoomInteriorPoint,
     findRoomForPoint,
@@ -151,11 +159,11 @@ export interface PlaceComponentArgs {
     /** Switchboard / call-bell placement side relative to doorTag. */
     doorSide?: DoorSideChoice;
     /**
-     * 'center' | 'wall' | 'external_wall' | 'beside_door' — resolved against the
-     * room when x/y are omitted. 'external_wall' restricts to boundary walls and
-     * is forced automatically for ac_point and exhaust_fan.
+     * 'center' | 'wall' | 'external_wall' | 'ac' | 'beside_door' — resolved against the
+     * room when x/y are omitted. 'ac' uses the 3-tier Split AC wall policy and
+     * 'external_wall' restricts to exterior boundary walls.
      */
-    anchor?: 'center' | 'wall' | 'external_wall' | 'beside_door';
+    anchor?: 'center' | 'wall' | 'external_wall' | 'ac' | 'beside_door';
     rotation?: number;
     /**
      * Snap onto the nearest wall and seat the fitting. Defaults to true for
@@ -369,7 +377,7 @@ export class LayoutAgentTools {
      */
     suggestPositions(args: {
         roomId: string;
-        purpose?: 'ceiling' | 'wall' | 'external_wall' | 'beside_door';
+        purpose?: 'ceiling' | 'wall' | 'external_wall' | 'ac' | 'beside_door';
         count?: number;
         planId?: string;
     }): any {
@@ -399,6 +407,41 @@ export class LayoutAgentTools {
                 })),
                 ...(doors.length === 0 ? {
                     note: 'No doors border this room. Use purpose="wall" instead.'
+                } : {})
+            };
+        }
+
+        if (purpose === 'ac') {
+            const candidates = getAcWallMountCandidates(room, plan, 3);
+            if (candidates.length === 0) {
+                return {
+                    roomId: room.id,
+                    roomName: room.name,
+                    purpose,
+                    positions: [],
+                    note: 'No walls detected bordering this room. Place by explicit coordinates, and tell the user the wall detection looks wrong.'
+                };
+            }
+            const primaryTier = candidates[0]?.placementTier ?? 'external';
+            const primaryOduExitWallTag = candidates[0]?.oduExitWallTag ?? null;
+            const noExternalOrTouching = candidates.some(c => c.reason.includes('[WARNING:'));
+            return {
+                roomId: room.id,
+                roomName: room.name,
+                purpose,
+                placementTier: primaryTier,
+                oduExitWallTag: primaryOduExitWallTag,
+                positions: candidates.slice(0, count).map(c => ({
+                    position: roundPoint(findFreePosition(c.position, existing, 24, undefined)),
+                    reason: c.reason,
+                    placementTier: c.placementTier,
+                    oduExitWallTag: c.oduExitWallTag,
+                    wallTag: c.wallTag
+                })),
+                ...(noExternalOrTouching ? {
+                    note: 'No external wall or external-touching internal wall detected for this room; concealed copper and drain routing is required.'
+                } : primaryTier === 'adjacent_to_external' ? {
+                    note: `No clear external wall span available; Tier-2 internal wall points near external corner (${primaryOduExitWallTag || 'exterior wall'}) returned for short ODU piping.`
                 } : {})
             };
         }
@@ -499,7 +542,7 @@ export class LayoutAgentTools {
      * rest of the batch.
      */
     suggestPositionsBatch(
-        requests: Array<{ roomId: string; purpose?: 'ceiling' | 'wall' | 'external_wall' | 'beside_door'; count?: number }>,
+        requests: Array<{ roomId: string; purpose?: 'ceiling' | 'wall' | 'external_wall' | 'ac' | 'beside_door'; count?: number }>,
         planId?: string
     ): any {
         if (!Array.isArray(requests) || requests.length === 0) {
@@ -580,17 +623,19 @@ export class LayoutAgentTools {
             }
         }
 
-        // AC points and exhaust fans MUST go on external (boundary) walls,
-        // never on internal partition walls — the refrigerant pipes, condensate
-        // drain and vent all have to reach outdoors. Override the anchor so the
-        // external-wall candidate logic is used below.
-        const requiresExternalWall = ['ac_point', 'split_ac', 'window_ac', 'exhaust_fan'].includes(args.type);
+        // Exhaust fans & Window ACs MUST sit directly on external boundary walls.
+        // Split ACs (split_ac / ac_point) follow the 3-tier policy: external clear
+        // span first, falling back to an internal wall touching an external wall only
+        // when no external wall has clear space.
+        const isSplitAc = args.type === 'ac_point' || args.type === 'split_ac';
+        const requiresStrictExternalWall = args.type === 'window_ac' || args.type === 'exhaust_fan';
+        const requiresExternalOrTier2 = isSplitAc || requiresStrictExternalWall;
         const hasExplicitPosition =
             (typeof args.x === 'number' && typeof args.y === 'number')
             || Boolean(args.wallTag)
             || Boolean(args.doorTag);
-        if (requiresExternalWall && !hasExplicitPosition) {
-            args.anchor = 'external_wall';   // boundary walls only
+        if (requiresExternalOrTier2 && !hasExplicitPosition) {
+            args.anchor = isSplitAc ? 'ac' : 'external_wall';
             args.snapToWall = true;
         }
         const state = layout();
@@ -604,6 +649,8 @@ export class LayoutAgentTools {
         let pinnedWall: Wall | undefined;
         let faceOutsideRoom = false;
         let externalWallWarning: string | undefined;
+        let acTier: 'external' | 'adjacent_to_external' | undefined;
+        let oduExitWallTag: string | null | undefined;
         let room = args.roomId ? resolveRoomRef(plan, args.roomId) : undefined;
 
         if (args.roomId && !room) {
@@ -664,9 +711,11 @@ export class LayoutAgentTools {
                     const walls = getWallMountCandidates(room, plan.walls, 1);
                     position = walls[0]?.position ?? getRoomInteriorPoint(room);
                 }
+            } else if (anchor === 'ac') {
+                const walls = getAcWallMountCandidates(room, plan, 1);
+                position = walls[0]?.position ?? getRoomInteriorPoint(room);
             } else if (anchor === 'wall' || anchor === 'external_wall') {
-                // AC points and exhaust fans must go on external (boundary) walls
-                const useExternal = anchor === 'external_wall' || requiresExternalWall;
+                const useExternal = anchor === 'external_wall' || requiresStrictExternalWall;
                 const walls = useExternal
                     ? getExternalWallMountCandidates(room, plan, 1)
                     : getWallMountCandidates(room, plan.walls, 1);
@@ -676,8 +725,31 @@ export class LayoutAgentTools {
             }
         }
 
-        if (requiresExternalWall && pinnedWall && room) {
-            const roomSeg = getRoomWallSegments(room, [pinnedWall])[0];
+        const effectiveWall = pinnedWall ?? (position && requiresExternalOrTier2
+            ? (() => {
+                const snap = snapToNearestWall(position, plan.walls, 60);
+                return snap ? plan.walls.find(w => w.id === snap.wallId) : undefined;
+            })()
+            : undefined);
+
+        if (isSplitAc && effectiveWall && room && position) {
+            const evalRes = this.evaluateAcWallPlacement(
+                args.type,
+                position,
+                effectiveWall,
+                room,
+                plan,
+                undefined,
+                args.wallTag
+            );
+            if (evalRes.tier === 'blocked') {
+                return { error: evalRes.error };
+            }
+            acTier = evalRes.tier;
+            oduExitWallTag = evalRes.oduExitWallTag;
+            if (evalRes.warning) externalWallWarning = evalRes.warning;
+        } else if (requiresStrictExternalWall && effectiveWall && room) {
+            const roomSeg = getRoomWallSegments(room, [effectiveWall])[0];
             if (roomSeg && !isWallSegmentExternal(roomSeg, room, plan)) {
                 const externalSegs = getRoomWallSegments(room, plan.walls)
                     .filter(s => isWallSegmentExternal(s, room, plan));
@@ -687,7 +759,7 @@ export class LayoutAgentTools {
                         .map(s => tags.wallIdToTag.get(s.wallId))
                         .filter(Boolean);
                     return {
-                        error: `${args.type} must go on an external boundary wall, but "${args.wallTag || pinnedWall.id}" is an internal partition for "${room.name || room.id}". Valid external walls: ${extTags.join(', ') || 'see layout_get_plan_geometry'}.`
+                        error: `${args.type} must go on an external boundary wall, but "${args.wallTag || effectiveWall.id}" is an internal partition for "${room.name || room.id}". Valid external walls: ${extTags.join(', ') || 'see layout_get_plan_geometry'}.`
                     };
                 }
                 externalWallWarning = `No external boundary wall detected for "${room.name || room.id}"; placed ${args.type} on internal/shaft wall — exterior ducting/piping required.`;
@@ -875,12 +947,100 @@ export class LayoutAgentTools {
             roomId: resolvedRoom?.id || null,
             roomName: resolvedRoom?.name || null,
             snappedToWall: shouldSnap,
+            ...(acTier ? { placementTier: acTier } : {}),
+            ...(acTier === 'adjacent_to_external' && oduExitWallTag !== undefined ? { oduExitWallTag } : {}),
             ...(resolvedTr !== undefined ? { recommendedTR: resolvedTr } : {}),
             ...(placementWarning ? { placementWarning } : {}),
             ...(rotationNote ? { rotationNote } : {}),
             ...(resolvedRoom
                 ? {}
                 : { warning: 'This position is not inside or adjacent to any detected room, so it will not appear in per-room load totals. Use layout_suggest_positions for this room.' })
+        };
+    }
+
+    /**
+     * Evaluate the 3-tier Split AC wall policy against a candidate position & host wall:
+     * Tier 1 (external wall) -> Tier 2 (internal touching external wall when no external
+     * wall has clear span) -> Tier 3 (rejected if external wall is free or internal wall
+     * does not touch any external wall).
+     */
+    private evaluateAcWallPlacement(
+        type: string,
+        position: Point,
+        wall: Wall,
+        room: Room,
+        plan: FloorPlan,
+        excludeCompId?: string,
+        wallTagOverride?: string
+    ):
+        | { tier: 'external' | 'adjacent_to_external'; oduExitWallTag: string | null; code?: string; error?: undefined; warning?: string }
+        | { tier: 'blocked'; oduExitWallTag: null; code: string; error: string; warning?: undefined } {
+        const tags = buildPlanTagMaps(plan);
+        const wallTag = tags.wallIdToTag.get(wall.id) ?? null;
+        const wallLabel = wallTagOverride || wallTag || wall.id;
+        const roomSeg = getRoomWallSegments(room, [wall])[0];
+        const isExternal = roomSeg
+            ? isWallSegmentExternal(roomSeg, room, plan)
+            : getExternalWalls(plan).has(wall.id);
+
+        if (isExternal) {
+            return { tier: 'external', oduExitWallTag: wallTag };
+        }
+
+        const existing = excludeCompId
+            ? plan.components.filter(c => c.id !== excludeCompId)
+            : plan.components;
+        const freeExtSegs = getAvailableExternalAcSegments(room, plan, existing);
+        if (freeExtSegs.length > 0) {
+            const extTags = freeExtSegs.map(s => s.tag || s.wallId);
+            return {
+                tier: 'blocked',
+                oduExitWallTag: null,
+                code: 'ac_tier3_external_available',
+                error: `${type} must be placed on an external wall first. Room "${room.name || room.id}" still has clear space on external wall(s): ${extTags.join(', ')}.`
+            };
+        }
+
+        const hostSeg = roomSeg ?? {
+            wallId: wall.id,
+            start: wall.startPoint,
+            end: wall.endPoint,
+            midpoint: position,
+            length: Math.hypot(wall.endPoint.x - wall.startPoint.x, wall.endPoint.y - wall.startPoint.y),
+            thickness: wall.thickness,
+            side: 'north' as const,
+            angle: 0
+        };
+        const touchingExt = findTouchingExternalWalls(hostSeg, plan, room);
+        if (touchingExt.length === 0) {
+            const validFallbackSegs = getExternalTouchingInternalAcSegments(room, plan);
+            if (validFallbackSegs.length > 0) {
+                const fbTags = validFallbackSegs.map(s => s.tag || s.wallId);
+                return {
+                    tier: 'blocked',
+                    oduExitWallTag: null,
+                    code: 'ac_tier3_no_odu_exit',
+                    error: `Internal wall ${wallLabel} does not touch any external wall, so ODU piping cannot exit. Use a wall touching an external wall: ${fbTags.join(', ')}.`
+                };
+            }
+            return {
+                tier: 'adjacent_to_external',
+                oduExitWallTag: null,
+                code: 'ac_core_room_fallback',
+                warning: `No external wall or external-touching wall detected for "${room.name || room.id}"; placed ${type} on internal wall — concealed copper & drain piping required.`
+            };
+        }
+
+        const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+        const exitTag = touchingExt[0].tag ?? touchingExt[0].wall.id;
+        const distToExtM = minDistToExternalJunction(position, touchingExt) / ppm;
+        const warning = distToExtM > MAX_CORNER_DIST_M
+            ? `AC on internal wall ${wallLabel} is ${distToExtM.toFixed(1)}m from external wall ${exitTag}; prefer placing closer to that external corner for shorter refrigerant/drain routing.`
+            : undefined;
+        return {
+            tier: 'adjacent_to_external',
+            oduExitWallTag: exitTag,
+            ...(warning ? { code: 'ac_tier2_corner_distance', warning } : {})
         };
     }
 
@@ -924,7 +1084,9 @@ export class LayoutAgentTools {
                     id: result.id,
                     type: result.type,
                     roomId: result.roomId,
-                    position: result.position
+                    position: result.position,
+                    ...(result.placementTier ? { placementTier: result.placementTier } : {}),
+                    ...(result.oduExitWallTag ? { oduExitWallTag: result.oduExitWallTag } : {})
                 });
             }
         }
@@ -1674,6 +1836,36 @@ export class LayoutAgentTools {
                                 severity: 'error',
                                 message: `${label} sits over a ${oc.kind} opening — switch boards and distribution boards must be on clear wall beside doors and windows, never overlapping their spans. Move it along the wall with layout_update_component (omit rotation) or delete it and re-place with purpose "beside_door" / "wall".`,
                                 componentId: comp.id
+                            });
+                        }
+                    }
+                } else if (seat.wallId && (comp.type === 'split_ac' || comp.type === 'ac_point')) {
+                    const hostWall = plan.walls.find(w => w.id === seat.wallId);
+                    const compRoom = comp.roomId
+                        ? plan.rooms.find(r => r.id === comp.roomId)
+                        : findRoomForPoint(comp.position, plan.rooms)?.room;
+                    if (hostWall && compRoom) {
+                        const acCheck = this.evaluateAcWallPlacement(
+                            comp.type,
+                            comp.position,
+                            hostWall,
+                            compRoom,
+                            plan,
+                            comp.id
+                        );
+                        if (acCheck.error) {
+                            issues.push({
+                                severity: 'error',
+                                code: acCheck.code,
+                                componentId: comp.id,
+                                message: `${label}: ${acCheck.error}`
+                            });
+                        } else if (acCheck.warning) {
+                            issues.push({
+                                severity: 'warning',
+                                code: acCheck.code,
+                                componentId: comp.id,
+                                message: `${label}: ${acCheck.warning}`
                             });
                         }
                     }

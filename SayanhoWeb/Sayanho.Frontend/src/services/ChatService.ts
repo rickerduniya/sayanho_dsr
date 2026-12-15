@@ -3133,7 +3133,13 @@ short; the user watches a live action log, so do not narrate every call.`;
             const placed = (result as any).placed;
             return {
                 ...result,
-                placed: placed.map((p: any) => ({ id: p.id, type: p.type, roomId: p.roomId }))
+                placed: placed.map((p: any) => ({
+                    id: p.id,
+                    type: p.type,
+                    roomId: p.roomId,
+                    ...(p.placementTier ? { placementTier: p.placementTier } : {}),
+                    ...(p.oduExitWallTag ? { oduExitWallTag: p.oduExitWallTag } : {})
+                }))
             };
         }
 
@@ -3254,7 +3260,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             offsetRatio: { type: "number", description: "Fractional position along wallTag within roomId from 0.0 to 1.0 (default 0.5)." },
             doorTag: { type: "string", description: "Exact door tag from the Tagged Working Plan (e.g. 'D2') for switchboards or call bells. Must be paired with roomId." },
             doorSide: { type: "string", description: "One of: inside_latch, outside_latch, inside_hinge, outside_hinge (use outside_latch for bathroom/toilet switchboards)." },
-            anchor: { type: "string", description: "'center' | 'wall' | 'external_wall' | 'beside_door' — used when x/y and wallTag/doorTag are omitted. 'external_wall' is forced for ac_point and exhaust_fan." },
+            anchor: { type: "string", description: "'center' | 'wall' | 'external_wall' | 'ac' | 'beside_door' — used when x/y and wallTag/doorTag are omitted. 'ac' uses the 3-tier Split AC wall policy; 'external_wall' is forced for exhaust_fan and window_ac." },
             rotation: { type: "number", description: "Clockwise degrees. Ignored for lights, switch boards, AC and geyser points — wall seating sets orientation automatically (omit it). Only meaningful for other wall-mounted types." },
             snapToWall: { type: "boolean", description: "Defaults to true for wall-mounted types. For lights, switch boards, AC and geyser points it also seats the fitting just inside the served room (re-seats when dragged across a partition wall) — do not combine with an explicit rotation." },
             label: { type: "string" },
@@ -3518,7 +3524,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     roomId: { type: "string" },
                     purpose: {
                         type: "string",
-                        description: "'wall' for wall-mounted lights (bulb/tube_light), 5A boards, air_circulator, and geysers; 'external_wall' for ac_point and exhaust_fan (boundary walls only); 'beside_door' for switch boards; 'ceiling' for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED ceiling grids use layout_suggest_led_grid."
+                        description: "'wall' for wall-mounted lights (bulb/tube_light), 5A boards, air_circulator, and geysers; 'ac' for split_ac/ac_point (3-tier: external clear span first, then internal wall touching external wall near corner); 'external_wall' for exhaust_fan and window_ac (boundary walls only); 'beside_door' for switch boards; 'ceiling' for ceiling fans (ceiling_fan_point, bldc_ceiling_fan, ac_ceiling_fan). For commercial LED ceiling grids use layout_suggest_led_grid."
                     },
                     count: { type: "number", description: "How many positions you need (default 1)" },
                     planId: { type: "string" }

@@ -1295,12 +1295,23 @@ export function isWallSegmentExternal(
     let nx = -dy / len;
     let ny = dx / len;
 
-    // Point it away from the room's interior.
-    const inside = getRoomInteriorPoint(room);
-    const toInside = { x: inside.x - seg.midpoint.x, y: inside.y - seg.midpoint.y };
-    if (nx * toInside.x + ny * toInside.y > 0) {
-        nx = -nx;
-        ny = -ny;
+    // Pick outward normal locally at the segment midpoint (so L/U-shaped rooms
+    // whose global interior centroid sits across a leg don't flip the normal).
+    const probeIn = Math.max(seg.thickness || 0, 10) / 2 + 16;
+    const midPlusIn = isPointInRoom({ x: seg.midpoint.x + nx * probeIn, y: seg.midpoint.y + ny * probeIn }, room);
+    const midMinusIn = isPointInRoom({ x: seg.midpoint.x - nx * probeIn, y: seg.midpoint.y - ny * probeIn }, room);
+    if (midPlusIn !== midMinusIn) {
+        if (midPlusIn) {
+            nx = -nx;
+            ny = -ny;
+        }
+    } else {
+        const inside = getRoomInteriorPoint(room);
+        const toInside = { x: inside.x - seg.midpoint.x, y: inside.y - seg.midpoint.y };
+        if (nx * toInside.x + ny * toInside.y > 0) {
+            nx = -nx;
+            ny = -ny;
+        }
     }
 
     // Clear the wall's own thickness plus the slack between detected room
@@ -1317,9 +1328,9 @@ export function isWallSegmentExternal(
             x: seg.start.x + dx * t,
             y: seg.start.y + dy * t
         };
-        const probePoint = { x: base.x + nx * probe, y: base.y + ny * probe };
+        const pPlus = { x: base.x + nx * probe, y: base.y + ny * probe };
         samples++;
-        if (!others.some(r => isPointInRoom(probePoint, r))) outsideHits++;
+        if (!isPointInRoom(pPlus, room) && !others.some(r => isPointInRoom(pPlus, r))) outsideHits++;
     }
 
     // Majority rules, so one odd probe (a doorway, a detection artefact) does not
@@ -1396,6 +1407,377 @@ export function getExternalWallMountCandidates(
     }
 
     return candidates;
+}
+
+// ---------------------------------------------------------------------------
+// 3-Tier Split AC Wall Policy Helpers
+// ---------------------------------------------------------------------------
+
+export const AC_SLOT_WIDTH_M = 1.1;      // ~1.0 m IDU casing + side clearance
+export const AC_MIN_GAP_M = 1.5;         // minimum center-to-center spacing between two ACs on the same wall
+export const CORNER_SNAP_TOL_M = 0.25;   // L-corner / T-junction tolerance for touching external walls
+export const MAX_CORNER_DIST_M = 2.5;    // warning threshold from external-wall junction on Tier-2 internal walls
+export const AC_CORNER_MARGIN_M = 0.45;  // corner inset for Tier-2 suggested positions
+
+const AC_UNIT_TYPES = new Set(['split_ac', 'ac_point', 'window_ac', 'cassette_ac']);
+
+export interface WallAcSpanCheck {
+    hasClearSpan: boolean;
+    /** Valid center coordinate intervals [lo, hi] in px along `seg.start -> seg.end`. */
+    validCenterIntervals: Array<[number, number]>;
+}
+
+export interface TouchingExternalWall {
+    wall: Wall;
+    tag: string | null;
+    /** Closest point along the host wall segment to the external wall junction. */
+    junctionPoint: Point;
+    distancePx: number;
+}
+
+export interface AcPlacementCandidate extends PlacementCandidate {
+    placementTier: 'external' | 'adjacent_to_external';
+    oduExitWallTag: string | null;
+    wallTag: string | null;
+}
+
+function closestPointOnSegment(p: Point, a: Point, b: Point): Point {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-8) return { ...a };
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq));
+    return { x: a.x + dx * t, y: a.y + dy * t };
+}
+
+function segmentToSegmentDist(a1: Point, a2: Point, b1: Point, b2: Point): number {
+    const cross = (p: Point, q: Point, r: Point) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+    const onSeg = (p: Point, q: Point, r: Point) =>
+        q.x <= Math.max(p.x, r.x) + 1e-6 && q.x >= Math.min(p.x, r.x) - 1e-6 &&
+        q.y <= Math.max(p.y, r.y) + 1e-6 && q.y >= Math.min(p.y, r.y) - 1e-6;
+    const d1 = cross(b1, b2, a1);
+    const d2 = cross(b1, b2, a2);
+    const d3 = cross(a1, a2, b1);
+    const d4 = cross(a1, a2, b2);
+    if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) {
+        return 0;
+    }
+    if (Math.abs(d1) < 1e-6 && onSeg(b1, a1, b2)) return 0;
+    if (Math.abs(d2) < 1e-6 && onSeg(b1, a2, b2)) return 0;
+    if (Math.abs(d3) < 1e-6 && onSeg(a1, b1, a2)) return 0;
+    if (Math.abs(d4) < 1e-6 && onSeg(a1, b2, a2)) return 0;
+    return Math.min(
+        distancePointToSegment(a1, b1, b2),
+        distancePointToSegment(a2, b1, b2),
+        distancePointToSegment(b1, a1, a2),
+        distancePointToSegment(b2, a1, a2)
+    );
+}
+
+function subtractIntervals(
+    base: Array<[number, number]>,
+    blocked: Array<[number, number]>
+): Array<[number, number]> {
+    let intervals = base.filter(([a, b]) => b > a + 1e-6);
+    for (const [bLo, bHi] of blocked) {
+        if (bHi <= bLo) continue;
+        const next: Array<[number, number]> = [];
+        for (const [a, b] of intervals) {
+            if (bHi <= a || bLo >= b) {
+                next.push([a, b]);
+            } else {
+                if (bLo > a + 1e-6) next.push([a, bLo]);
+                if (bHi < b - 1e-6) next.push([bHi, b]);
+            }
+        }
+        intervals = next;
+    }
+    return intervals;
+}
+
+/**
+ * Check whether a wall segment has at least `requiredWidthM` of solid span clear of
+ * doors, windows, and existing ACs (on either side of shared walls) with >= `minGapM`
+ * center-to-center AC separation.
+ */
+export function hasClearWallSpan(
+    seg: WallSegmentInfo,
+    plan: FloorPlan,
+    existingComponents: LayoutComponent[] = plan.components,
+    options: {
+        requiredWidthM?: number;
+        excludeOpenings?: boolean;
+        existingAcGapM?: number;
+        cornerInsetM?: number;
+    } = {}
+): WallAcSpanCheck {
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const reqWidthPx = (options.requiredWidthM ?? AC_SLOT_WIDTH_M) * ppm;
+    const halfReqPx = reqWidthPx / 2;
+    const minAcGapPx = (options.existingAcGapM ?? AC_MIN_GAP_M) * ppm;
+    const cornerInsetPx = (options.cornerInsetM ?? 0) * ppm;
+
+    const dx = seg.end.x - seg.start.x;
+    const dy = seg.end.y - seg.start.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < reqWidthPx + cornerInsetPx * 2) {
+        return { hasClearSpan: false, validCenterIntervals: [] };
+    }
+
+    const ux = dx / segLen;
+    const uy = dy / segLen;
+    const projectAlongSeg = (p: Point) => (p.x - seg.start.x) * ux + (p.y - seg.start.y) * uy;
+
+    const spanBlocked: Array<[number, number]> = [];
+    const openingMarginPx = Math.max(4, 0.1 * ppm);
+    const openingPerpTol = (seg.thickness || 10) / 2 + 24;
+
+    if (options.excludeOpenings !== false) {
+        for (const op of planOpenings(plan)) {
+            if (distancePointToSegment(op.position, seg.start, seg.end) > openingPerpTol) continue;
+            const sc = projectAlongSeg(op.position);
+            spanBlocked.push([sc - op.halfWidth - openingMarginPx, sc + op.halfWidth + openingMarginPx]);
+        }
+    }
+
+    const acPerpTol = (seg.thickness || 10) / 2 + Math.max(24, 0.5 * ppm);
+    const acCenterBlocked: Array<[number, number]> = [];
+    for (const comp of existingComponents) {
+        if (!AC_UNIT_TYPES.has(comp.type)) continue;
+        if (distancePointToSegment(comp.position, seg.start, seg.end) > acPerpTol) continue;
+        const sc = projectAlongSeg(comp.position);
+        spanBlocked.push([sc - halfReqPx, sc + halfReqPx]);
+        acCenterBlocked.push([sc - minAcGapPx, sc + minAcGapPx]);
+    }
+
+    const freeSpans = subtractIntervals([[cornerInsetPx, segLen - cornerInsetPx]], spanBlocked)
+        .filter(([a, b]) => b - a >= reqWidthPx);
+
+    const centerRanges: Array<[number, number]> = freeSpans.map(([a, b]) => [a + halfReqPx, b - halfReqPx]);
+    const validCenterIntervals = subtractIntervals(centerRanges, acCenterBlocked)
+        .filter(([lo, hi]) => hi >= lo - 1e-6)
+        .map(([lo, hi]): [number, number] => [lo, Math.max(lo, hi)]);
+
+    return {
+        hasClearSpan: validCenterIntervals.length > 0,
+        validCenterIntervals
+    };
+}
+
+/**
+ * Find external walls that touch or intersect `seg` (L-corner or T-junction),
+ * sorted closest first.
+ */
+export function findTouchingExternalWalls(
+    seg: { wallId: string; start: Point; end: Point },
+    plan: FloorPlan,
+    room?: Room
+): TouchingExternalWall[] {
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const baseTolPx = Math.max(12, CORNER_SNAP_TOL_M * ppm);
+    const tolPx = room ? Math.max(40, baseTolPx + 30) : baseTolPx;
+    const externalIds = getExternalWalls(plan);
+    const tags = buildPlanTagMaps(plan);
+
+    const results: TouchingExternalWall[] = [];
+    for (const ext of plan.walls) {
+        if (ext.id === seg.wallId) continue;
+        // Require ext to be a plan external wall (and not solely a non-external partition)
+        if (!externalIds.has(ext.id)) continue;
+
+        const dist = segmentToSegmentDist(seg.start, seg.end, ext.startPoint, ext.endPoint);
+        if (dist > tolPx) continue;
+
+        const candidates: Array<{ pt: Point; d: number }> = [
+            { pt: { ...seg.start }, d: distancePointToSegment(seg.start, ext.startPoint, ext.endPoint) },
+            { pt: { ...seg.end }, d: distancePointToSegment(seg.end, ext.startPoint, ext.endPoint) },
+            {
+                pt: closestPointOnSegment(ext.startPoint, seg.start, seg.end),
+                d: distancePointToSegment(ext.startPoint, seg.start, seg.end)
+            },
+            {
+                pt: closestPointOnSegment(ext.endPoint, seg.start, seg.end),
+                d: distancePointToSegment(ext.endPoint, seg.start, seg.end)
+            }
+        ];
+        candidates.sort((a, b) => a.d - b.d);
+
+        results.push({
+            wall: ext,
+            tag: tags.wallIdToTag.get(ext.id) ?? null,
+            junctionPoint: candidates[0].pt,
+            distancePx: dist
+        });
+    }
+
+    return results.sort((a, b) => a.distancePx - b.distancePx);
+}
+
+/**
+ * Minimum distance (px) from `point` to any touching external-wall junction.
+ */
+export function minDistToExternalJunction(point: Point, touchingExt: TouchingExternalWall[]): number {
+    if (touchingExt.length === 0) return Number.POSITIVE_INFINITY;
+    let best = Number.POSITIVE_INFINITY;
+    for (const ext of touchingExt) {
+        const d = Math.hypot(point.x - ext.junctionPoint.x, point.y - ext.junctionPoint.y);
+        if (d < best) best = d;
+    }
+    return best;
+}
+
+/**
+ * Return external wall segments of `room` that still have clear space for a Split AC.
+ */
+export function getAvailableExternalAcSegments(
+    room: Room,
+    plan: FloorPlan,
+    existingComponents: LayoutComponent[] = plan.components
+): Array<WallSegmentInfo & { tag: string | null; acSpan: WallAcSpanCheck }> {
+    const tags = buildPlanTagMaps(plan);
+    const segments = getRoomWallSegments(room, plan.walls)
+        .filter(seg => isWallSegmentExternal(seg, room, plan));
+
+    const available: Array<WallSegmentInfo & { tag: string | null; acSpan: WallAcSpanCheck }> = [];
+    for (const seg of segments) {
+        const acSpan = hasClearWallSpan(seg, plan, existingComponents, {
+            requiredWidthM: AC_SLOT_WIDTH_M,
+            excludeOpenings: true,
+            existingAcGapM: AC_MIN_GAP_M
+        });
+        if (acSpan.hasClearSpan) {
+            available.push({
+                ...seg,
+                tag: tags.wallIdToTag.get(seg.wallId) ?? null,
+                acSpan
+            });
+        }
+    }
+    return available;
+}
+
+/**
+ * Return internal wall segments of `room` that directly touch/intersect at least one external wall.
+ */
+export function getExternalTouchingInternalAcSegments(
+    room: Room,
+    plan: FloorPlan
+): Array<WallSegmentInfo & { tag: string | null; touchingExt: TouchingExternalWall[] }> {
+    const tags = buildPlanTagMaps(plan);
+    const segments = getRoomWallSegments(room, plan.walls)
+        .filter(seg => !isWallSegmentExternal(seg, room, plan));
+
+    const results: Array<WallSegmentInfo & { tag: string | null; touchingExt: TouchingExternalWall[] }> = [];
+    for (const seg of segments) {
+        const touchingExt = findTouchingExternalWalls(seg, plan, room);
+        if (touchingExt.length > 0) {
+            results.push({
+                ...seg,
+                tag: tags.wallIdToTag.get(seg.wallId) ?? null,
+                touchingExt
+            });
+        }
+    }
+    return results;
+}
+
+/**
+ * 3-Tier Split AC wall-mount candidates for `room`:
+ *   Tier 1 — External walls with clear span away from doors, windows & existing ACs.
+ *   Tier 2 — Internal walls touching an external wall, scored closest to the external corner.
+ */
+export function getAcWallMountCandidates(
+    room: Room,
+    plan: FloorPlan,
+    perWall = 3
+): AcPlacementCandidate[] {
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const tags = buildPlanTagMaps(plan);
+    const candidates: AcPlacementCandidate[] = [];
+
+    // Tier 1: external walls with unobstructed AC span
+    const extSegs = getAvailableExternalAcSegments(room, plan);
+    for (const seg of extSegs) {
+        const dx = seg.end.x - seg.start.x;
+        const dy = seg.end.y - seg.start.y;
+        const segLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / segLen;
+        const uy = dy / segLen;
+
+        // Pick longest valid center interval first
+        const sortedIntervals = [...seg.acSpan.validCenterIntervals].sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]));
+        const [lo, hi] = sortedIntervals[0];
+        const count = Math.min(perWall, lo === hi ? 1 : perWall);
+        for (let i = 0; i < count; i++) {
+            const frac = count === 1 ? 0.5 : i / (count - 1);
+            const s = lo + (hi - lo) * frac;
+            candidates.push({
+                position: { x: seg.start.x + ux * s, y: seg.start.y + uy * s },
+                reason: `External ${seg.side} wall ${seg.tag || seg.wallId} of ${room.name || 'room'} (clear span)`,
+                placementTier: 'external',
+                oduExitWallTag: seg.tag,
+                wallTag: seg.tag
+            });
+        }
+    }
+
+    if (candidates.length > 0) {
+        return candidates;
+    }
+
+    // Tier 2: internal walls touching an external wall, scored closest to external junction
+    const tier2Walls = getExternalTouchingInternalAcSegments(room, plan);
+    const scoredTier2: Array<AcPlacementCandidate & { cornerDist: number }> = [];
+    for (const seg of tier2Walls) {
+        const dx = seg.end.x - seg.start.x;
+        const dy = seg.end.y - seg.start.y;
+        const segLen = Math.hypot(dx, dy) || 1;
+        const ux = dx / segLen;
+        const uy = dy / segLen;
+
+        const acSpan = hasClearWallSpan(seg, plan, plan.components, {
+            requiredWidthM: AC_SLOT_WIDTH_M,
+            excludeOpenings: true,
+            existingAcGapM: AC_MIN_GAP_M,
+            cornerInsetM: AC_CORNER_MARGIN_M
+        });
+        const insetPx = Math.min(AC_CORNER_MARGIN_M * ppm, segLen * 0.2);
+        const ranges = acSpan.validCenterIntervals.length > 0
+            ? acSpan.validCenterIntervals
+            : [[insetPx, Math.max(insetPx, segLen - insetPx)] as [number, number]];
+
+        for (const ext of seg.touchingExt) {
+            const sJunc = (ext.junctionPoint.x - seg.start.x) * ux + (ext.junctionPoint.y - seg.start.y) * uy;
+            // Choose point inside each valid range nearest to the external-wall junction
+            for (const [lo, hi] of ranges) {
+                const sPick = Math.max(lo, Math.min(hi, sJunc));
+                const pos = { x: seg.start.x + ux * sPick, y: seg.start.y + uy * sPick };
+                const dCorner = Math.hypot(pos.x - ext.junctionPoint.x, pos.y - ext.junctionPoint.y);
+                scoredTier2.push({
+                    position: pos,
+                    reason: `Tier-2 internal ${seg.side} wall ${seg.tag || seg.wallId} near external corner ${ext.tag || ext.wall.id} (${(dCorner / ppm).toFixed(2)}m from ODU exit)`,
+                    placementTier: 'adjacent_to_external',
+                    oduExitWallTag: ext.tag,
+                    wallTag: seg.tag,
+                    cornerDist: dCorner
+                });
+            }
+        }
+    }
+
+    if (scoredTier2.length > 0) {
+        scoredTier2.sort((a, b) => a.cornerDist - b.cornerDist);
+        return scoredTier2.map(({ cornerDist: _cd, ...rest }) => rest);
+    }
+
+    // Fallback for truly landlocked core rooms with zero external or external-touching walls
+    return getWallMountCandidates(room, plan.walls, perWall).map(c => ({
+        ...c,
+        reason: c.reason + ' [WARNING: no external wall or external-touching wall found, using internal wall]',
+        placementTier: 'adjacent_to_external' as const,
+        oduExitWallTag: null,
+        wallTag: null
+    }));
 }
 
 // ---------------------------------------------------------------------------

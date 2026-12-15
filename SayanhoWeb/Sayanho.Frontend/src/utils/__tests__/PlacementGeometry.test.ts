@@ -38,7 +38,10 @@ import {
     summarizeRoomGeometry,
     resolveWallTagPosition,
     resolveDoorTagPosition,
-    planOpeningsForType
+    planOpeningsForType,
+    hasClearWallSpan,
+    findTouchingExternalWalls,
+    getAcWallMountCandidates
 } from '../PlacementGeometry';
 import { FloorPlan, Room, Wall } from '../../types/layout';
 
@@ -537,5 +540,49 @@ describe('CPWD / IS 3646 / IS 2189 layout engineering helpers (Sprint 3)', () =>
         if ('error' in doorMismatch) {
             expect(doorMismatch.error).toContain('does not border room');
         }
+    });
+
+    it('implements 3-tier Split AC interval subtraction, junction detection, and Tier-2 corner fallback', () => {
+        const plan = makePlan(); // room_left (0..200 x 0..200) @ 50 px/m (4m x 4m); w_partition at x=200 touches top & bottom ext walls
+        const leftRoom = plan.rooms.find(r => r.id === 'room_left')!;
+        const leftSegs = getRoomWallSegments(leftRoom, plan.walls);
+        const topSeg = leftSegs.find(s => s.wallId === 'w_top_left')!;
+        const partSeg = leftSegs.find(s => s.wallId === 'w_partition')!;
+
+        // 1. A wide 3.5m window on the 4m top wall leaves < 1.1m on each side -> not clear
+        plan.windows.push({
+            id: 'w_full_top',
+            position: { x: 100, y: 0 },
+            width: 175,
+            height: 20,
+            wallId: 'w_top_left'
+        });
+        expect(hasClearWallSpan(topSeg, plan).hasClearSpan).toBe(false);
+
+        // 2. An existing AC centered on w_left (4m) still leaves >= 1.5m room for another if placed near corner;
+        // block all remaining external walls with windows/existing AC to trigger Tier 2
+        plan.windows.push({ id: 'w_full_bot', position: { x: 100, y: 200 }, width: 175, height: 20, wallId: 'w_bottom_left' });
+        plan.components.push({
+            id: 'ac_west',
+            type: 'split_ac',
+            roomId: 'room_left',
+            position: { x: 5, y: 100 },
+            rotation: 90,
+            properties: {}
+        } as any);
+        // Make w_left short enough by blocking upper/lower half with windows so no >=1.5m clear AC gap remains
+        plan.windows.push({ id: 'w_left_1', position: { x: 0, y: 30 }, width: 55, height: 20, wallId: 'w_left' });
+        plan.windows.push({ id: 'w_left_2', position: { x: 0, y: 170 }, width: 55, height: 20, wallId: 'w_left' });
+
+        // w_partition touches external walls (w_top_left, w_bottom_left, etc.) at both ends
+        const touching = findTouchingExternalWalls(partSeg, plan, leftRoom);
+        expect(touching.length).toBeGreaterThan(0);
+
+        // suggester must fall back to Tier 2 ('adjacent_to_external') near an external corner
+        const candidates = getAcWallMountCandidates(leftRoom, plan, 2);
+        expect(candidates.length).toBeGreaterThan(0);
+        expect(candidates[0].placementTier).toBe('adjacent_to_external');
+        expect(candidates[0].oduExitWallTag).toBeTruthy();
+        expect(Math.abs(candidates[0].position.x - 200)).toBeLessThan(15);
     });
 });
