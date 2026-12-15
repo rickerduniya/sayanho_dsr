@@ -576,4 +576,66 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         });
         expect(tier3bRejected.error).toContain('does not touch any external wall');
     });
+
+    it('routes beside_door and doorTag onto adjacent corner within 0.6m when latch pier is blocked by another door', () => {
+        const cornerPlan: FloorPlan = {
+            id: 'plan_door_corner',
+            name: 'Corner Door Plan',
+            width: 500,
+            height: 400,
+            pixelsPerMeter: 50,
+            isScaleCalibrated: true,
+            walls: [
+                { id: 'w_north', startPoint: { x: 0, y: 0 }, endPoint: { x: 300, y: 0 }, thickness: 10 },
+                { id: 'w_east', startPoint: { x: 300, y: 0 }, endPoint: { x: 300, y: 200 }, thickness: 10 },
+                { id: 'w_south', startPoint: { x: 0, y: 200 }, endPoint: { x: 300, y: 200 }, thickness: 10 },
+                { id: 'w_west', startPoint: { x: 0, y: 0 }, endPoint: { x: 0, y: 200 }, thickness: 10 }
+            ],
+            rooms: [
+                {
+                    id: 'draw_room',
+                    name: 'Drawing Room',
+                    type: 'living_room',
+                    polygon: [{ x: 0, y: 0 }, { x: 300, y: 0 }, { x: 300, y: 200 }, { x: 0, y: 200 }]
+                }
+            ],
+            doors: [
+                // D1 near SW corner (0,200): left jamb x=10, right jamb x=50
+                { id: 'd5_corner', position: { x: 30, y: 200 }, width: 40, wallId: 'w_south', rotation: 0, type: 'single' },
+                // D2 sits immediately beside D1 on the latch side (x=85, blocks 65..105)
+                { id: 'd6_adjacent', position: { x: 85, y: 200 }, width: 40, wallId: 'w_south', rotation: 0, type: 'single' }
+            ],
+            windows: [],
+            stairs: [],
+            components: [],
+            connections: [],
+            textItems: [],
+            viewportX: 0,
+            viewportY: 0,
+            scale: 1
+        };
+        useLayoutStore.setState({ floorPlans: [cornerPlan], activeFloorPlanId: cornerPlan.id });
+
+        const geom = layoutAgentTools.getPlanGeometry(cornerPlan.id);
+        const d5Tag = geom.rooms[0].doors.find((d: any) => d.doorId === 'd5_corner').tag;
+
+        // suggestPositions(beside_door) returns D1's corner fallback spot (skipping blocked piers)
+        const sug = layoutAgentTools.suggestPositions({ roomId: 'draw_room', purpose: 'beside_door', count: 2 });
+        expect(sug.positions.length).toBeGreaterThanOrEqual(1);
+        expect(sug.positions[0].position.x).toBeLessThan(20);
+        expect(sug.positions[0].position.y).toBeGreaterThanOrEqual(170);
+
+        // placing switchboard via doorTag sits inside draw_room along w_west within 0.6m of D1 jamb
+        const placed = layoutAgentTools.placeComponent({
+            type: 'point_switch_board',
+            roomId: 'draw_room',
+            doorTag: d5Tag,
+            doorSide: 'inside_latch',
+            label: 'Drawing PSB'
+        });
+        expect(placed.error).toBeUndefined();
+        expect(placed.roomId).toBe('draw_room');
+        expect(placed.position.x).toBeLessThan(30);
+        expect(placed.position.y).toBeGreaterThanOrEqual(170);
+    });
 });

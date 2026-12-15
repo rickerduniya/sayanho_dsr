@@ -53,6 +53,10 @@ export interface DoorAdjacency {
     /** Point on the wall next to the door, offset along the wall — where a
      *  switch board conventionally goes (beside the door, not on top of it). */
     besideDoor: Point;
+    /** Host wall of `besideDoor` (may be an adjacent perpendicular corner wall within 0.6 m). */
+    besideWallId?: string;
+    /** False when every candidate within 0.6 m of both door jambs is blocked by openings/bounds. */
+    clearFound?: boolean;
 }
 
 export interface PlacementCandidate {
@@ -618,12 +622,11 @@ export function getWallMountCandidates(
 }
 
 /**
- * Doors bordering the room, with the conventional "beside the door" point.
+ * Doors bordering the room, with a collision-aware "beside the door" point.
  *
- * Switch boards go next to the door on the latch side so you can reach them on
- * entering. We cannot know the hinge side from a 2D plan, so we offer a point
- * offset along the wall by roughly half a door width plus clearance and let the
- * agent choose.
+ * Tests against every door/window opening on the host wall (and verifies
+ * point-in-polygon against `room`). Falls back to the opposite pier or an
+ * adjacent perpendicular corner wall within 0.6 m of the door jamb if blocked.
  */
 export function getRoomDoorAdjacencies(
     plan: FloorPlan,
@@ -635,25 +638,36 @@ export function getRoomDoorAdjacencies(
     for (const door of plan.doors) {
         if (distanceToPolygonEdge(door.position, room.polygon) > tolerance) continue;
 
-        const wall = plan.walls.find(w => w.id === door.wallId);
-        let offsetX = door.width * 0.75 + 15;
-        let offsetY = 0;
+        const resolved = resolveDoorAdjacentSpot(plan, door, 'inside_latch', room);
+        if (!('error' in resolved)) {
+            results.push({
+                doorId: door.id,
+                position: { ...door.position },
+                wallId: door.wallId,
+                besideDoor: resolved.position,
+                besideWallId: resolved.wall.id,
+                clearFound: true
+            });
+            continue;
+        }
 
+        // Fallback summary entry so room geometry inventories never hide a door
+        const wall = plan.walls.find(w => w.id === door.wallId);
+        let fallbackPos: Point = { ...door.position };
         if (wall) {
             const dx = wall.endPoint.x - wall.startPoint.x;
             const dy = wall.endPoint.y - wall.startPoint.y;
             const len = Math.hypot(dx, dy) || 1;
-            const unit = { x: dx / len, y: dy / len };
-            const distance = door.width * 0.75 + 15;
-            offsetX = unit.x * distance;
-            offsetY = unit.y * distance;
+            const dist = (door.width || 0) * 0.75 + 15;
+            fallbackPos = { x: door.position.x + (dx / len) * dist, y: door.position.y + (dy / len) * dist };
         }
-
         results.push({
             doorId: door.id,
             position: { ...door.position },
             wallId: door.wallId,
-            besideDoor: { x: door.position.x + offsetX, y: door.position.y + offsetY }
+            besideDoor: fallbackPos,
+            besideWallId: door.wallId,
+            clearFound: false
         });
     }
 
@@ -1948,6 +1962,8 @@ export interface ResolvedTagPlacement {
     wall: Wall;
     /** True when the fitting should seat on the exterior/corridor face of the wall (away from `room`). */
     faceOutsideRoom: boolean;
+    /** Optional target room when `outside_*` falls back onto an adjacent room's perpendicular corner wall. */
+    targetRoom?: Room;
 }
 
 /**
@@ -2037,9 +2053,213 @@ export function resolveWallTagPosition(
     return { position, wall, faceOutsideRoom: false };
 }
 
+const DOOR_CORNER_FALLBACK_MAX_M = 0.6;
+
+/**
+ * Check whether a wall-line candidate point `p` touches `room`'s polygon from one side
+ * (used for point-in-polygon validation of doorTag / beside_door spots).
+ */
+function probeWallPointForRoom(
+    p: Point,
+    wall: Wall,
+    room: Room,
+    ppm: number
+): { touchesRoom: boolean; insidePoint: Point | null; outsidePoint: Point | null } {
+    const u = wallUnitVector(wall);
+    const n1 = { x: -u.y, y: u.x };
+    const n2 = { x: u.y, y: -u.x };
+    const probes = [
+        Math.max((wall.thickness || 10) / 2 + 12, 0.3 * ppm),
+        Math.max((wall.thickness || 10) / 2 + 24, 0.55 * ppm)
+    ];
+
+    for (const d of probes) {
+        const p1 = { x: p.x + n1.x * d, y: p.y + n1.y * d };
+        const p2 = { x: p.x + n2.x * d, y: p.y + n2.y * d };
+        const in1 = isPointInRoom(p1, room);
+        const in2 = isPointInRoom(p2, room);
+        if (in1 && !in2) return { touchesRoom: true, insidePoint: p1, outsidePoint: p2 };
+        if (in2 && !in1) return { touchesRoom: true, insidePoint: p2, outsidePoint: p1 };
+        if (in1 && in2) return { touchesRoom: true, insidePoint: p1, outsidePoint: null };
+    }
+    return { touchesRoom: false, insidePoint: null, outsidePoint: null };
+}
+
+/**
+ * Shared collision-aware resolver for `doorTag` and `beside_door`:
+ *   1. Try the requested pier (`latch` or `hinge`, stepping out up to 0.6 m from jamb without crossing another opening).
+ *   2. Fall back to the opposite pier (`hinge` <-> `latch`) on the host wall.
+ *   3. Fall back to an adjacent perpendicular corner wall within 0.6 m of either door jamb.
+ * Every candidate is verified against ALL doors & windows on that wall AND point-in-polygon against `room`.
+ */
+function resolveDoorAdjacentSpot(
+    plan: FloorPlan,
+    door: Door,
+    doorSide: DoorSideChoice = 'inside_latch',
+    room?: Room
+): ResolvedTagPlacement | { error: string } {
+    const hostWall = door.wallId ? plan.walls.find(w => w.id === door.wallId) : undefined;
+    const snap = hostWall
+        ? snapToNearestWall(door.position, [hostWall], Number.POSITIVE_INFINITY)
+        : snapToNearestWall(door.position, plan.walls, 60);
+    const wall = snap ? plan.walls.find(w => w.id === snap.wallId) : undefined;
+    if (!wall || !snap) return { error: `Could not locate host wall for door "${door.id}".` };
+
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const halfDoor = (door.width || 0.9 * ppm) / 2;
+    let switchHalfWidth = 10;
+    try {
+        switchHalfWidth = Math.max(8, getScaledComponentSize('point_switch_board', ppm).width / 2);
+    } catch {
+        switchHalfWidth = 10;
+    }
+
+    const dx = wall.endPoint.x - wall.startPoint.x;
+    const dy = wall.endPoint.y - wall.startPoint.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+
+    const allOpenings = planOpenings(plan);
+    const faceOutsideRoom = doorSide.startsWith('outside_');
+    const preferredSign = doorSide.endsWith('hinge') ? -1 : 1;
+    const base = snap.position;
+    const baseProj = (base.x - wall.startPoint.x) * ux + (base.y - wall.startPoint.y) * uy;
+
+    let minProj = 8;
+    let maxProj = len - 8;
+    if (room) {
+        const seg = getRoomWallSegments(room, [wall])[0];
+        if (seg) {
+            const pA = (seg.start.x - wall.startPoint.x) * ux + (seg.start.y - wall.startPoint.y) * uy;
+            const pB = (seg.end.x - wall.startPoint.x) * ux + (seg.end.y - wall.startPoint.y) * uy;
+            minProj = Math.max(minProj, Math.min(pA, pB));
+            maxProj = Math.min(maxProj, Math.max(pA, pB));
+        }
+    }
+
+    const validateHostCandidate = (pt: Point, proj: number): boolean => {
+        if (proj < minProj || proj > maxProj) return false;
+        const oc = checkOpeningClearance(pt, wall, allOpenings, switchHalfWidth, 8);
+        if (!oc.clear) return false;
+
+        if (!room) return true;
+        const probe = probeWallPointForRoom(pt, wall, room, ppm);
+        if (!probe.touchesRoom) return false;
+        if (!faceOutsideRoom) {
+            return Boolean(probe.insidePoint && isPointInRoom(probe.insidePoint, room));
+        }
+        return Boolean(probe.outsidePoint && !isPointInRoom(probe.outsidePoint, room));
+    };
+
+    // 1 & 2. Check requested pier first, then flip to opposite jamb along hostWall (<= 0.6 m from door jamb)
+    const minJambOffset = halfDoor + Math.max(12, 0.15 * ppm, switchHalfWidth + 8);
+    const maxJambOffset = halfDoor + DOOR_CORNER_FALLBACK_MAX_M * ppm;
+    const stepPx = Math.max(6, 0.12 * ppm);
+
+    for (const sign of [preferredSign, -preferredSign]) {
+        for (let off = minJambOffset; off <= maxJambOffset + 1e-6; off += stepPx) {
+            const candProj = baseProj + off * sign;
+            if (off > minJambOffset) {
+                const midClear = checkOpeningClearance(
+                    { x: base.x + ux * (off - stepPx * 0.4) * sign, y: base.y + uy * (off - stepPx * 0.4) * sign },
+                    wall,
+                    allOpenings.filter(o => o.id !== door.id),
+                    switchHalfWidth,
+                    4
+                );
+                if (!midClear.clear) break;
+            }
+
+            const pt = { x: wall.startPoint.x + ux * candProj, y: wall.startPoint.y + uy * candProj };
+            if (validateHostCandidate(pt, candProj)) {
+                return { position: pt, wall, faceOutsideRoom };
+            }
+        }
+    }
+
+    // 3. Adjacent perpendicular corner wall within 0.6 m of either door jamb
+    const maxCornerDistPx = DOOR_CORNER_FALLBACK_MAX_M * ppm;
+    const orderedJambs = [preferredSign, -preferredSign].map(s => ({
+        jamb: { x: base.x + ux * halfDoor * s, y: base.y + uy * halfDoor * s }
+    }));
+
+    const cornerMinClear = Math.max(14, (wall.thickness || 10) / 2 + switchHalfWidth + 6);
+    for (const { jamb } of orderedJambs) {
+        const cornerCandidates: Array<{ pos: Point; cWall: Wall; faceOut: boolean; targetRoom?: Room; dist: number }> = [];
+
+        for (const cw of plan.walls) {
+            if (cw.id === wall.id) continue;
+            const cu = wallUnitVector(cw);
+            if (Math.abs(ux * cu.x + uy * cu.y) > 0.45) continue;
+
+            const cwLen = Math.hypot(cw.endPoint.x - cw.startPoint.x, cw.endPoint.y - cw.startPoint.y);
+            if (cwLen < cornerMinClear + 10) continue;
+
+            const cornerPt = closestPointOnSegment(jamb, cw.startPoint, cw.endPoint);
+            if (Math.hypot(cornerPt.x - jamb.x, cornerPt.y - jamb.y) > maxCornerDistPx) continue;
+            if (distancePointToSegment(cornerPt, wall.startPoint, wall.endPoint) > Math.max(20, 0.4 * ppm)) continue;
+
+            const cornerProj = (cornerPt.x - cw.startPoint.x) * cu.x + (cornerPt.y - cw.startPoint.y) * cu.y;
+            for (const dir of [1, -1]) {
+                for (let step = cornerMinClear; step <= maxCornerDistPx + 1e-6; step += stepPx) {
+                    const pProj = cornerProj + step * dir;
+                    if (pProj < 8 || pProj > cwLen - 8) break;
+                    const pt = { x: cw.startPoint.x + cu.x * pProj, y: cw.startPoint.y + cu.y * pProj };
+                    const distToJamb = Math.hypot(pt.x - jamb.x, pt.y - jamb.y);
+                    if (distToJamb > maxCornerDistPx) break;
+
+                    const oc = checkOpeningClearance(pt, cw, allOpenings, switchHalfWidth, 8);
+                    if (!oc.clear) continue;
+
+                    if (!room) {
+                        cornerCandidates.push({ pos: pt, cWall: cw, faceOut: faceOutsideRoom, dist: distToJamb });
+                        continue;
+                    }
+
+                    const probe = probeWallPointForRoom(pt, cw, room, ppm);
+                    if (!faceOutsideRoom) {
+                        if (!probe.touchesRoom || !probe.insidePoint || !isPointInRoom(probe.insidePoint, room)) continue;
+                        cornerCandidates.push({ pos: pt, cWall: cw, faceOut: false, targetRoom: room, dist: distToJamb });
+                    } else {
+                        if (probe.touchesRoom && probe.outsidePoint && !isPointInRoom(probe.outsidePoint, room)) {
+                            cornerCandidates.push({ pos: pt, cWall: cw, faceOut: true, targetRoom: room, dist: distToJamb });
+                        } else if (!probe.touchesRoom) {
+                            const sideA = { x: pt.x - cu.y * 18, y: pt.y + cu.x * 18 };
+                            const sideB = { x: pt.x + cu.y * 18, y: pt.y - cu.x * 18 };
+                            const adjRoom = plan.rooms.find(
+                                r => r.id !== room.id && (isPointInRoom(sideA, r) || isPointInRoom(sideB, r))
+                            );
+                            if (adjRoom && !isPointInRoom(pt, room)) {
+                                cornerCandidates.push({ pos: pt, cWall: cw, faceOut: false, targetRoom: adjRoom, dist: distToJamb });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (cornerCandidates.length > 0) {
+            cornerCandidates.sort((a, b) => a.dist - b.dist);
+            const best = cornerCandidates[0];
+            return {
+                position: best.pos,
+                wall: best.cWall,
+                faceOutsideRoom: best.faceOut,
+                ...(best.targetRoom ? { targetRoom: best.targetRoom } : {})
+            };
+        }
+    }
+
+    return {
+        error: `Door has no clear wall pier on either side or adjacent perpendicular corner within ${DOOR_CORNER_FALLBACK_MAX_M} m for "${room?.name || 'room'}" (blocked by openings or room bounds). Place explicitly with roomId + wallTag + offsetRatio on a clear wall.`
+    };
+}
+
 /**
  * Resolve a visually chosen door tag (e.g. "D2") + doorSide into an exact
- * wall-mounted switchboard / call-bell point (~150 mm clear of the door jamb).
+ * collision-free wall-mounted switchboard / call-bell point (~150 mm past door jamb,
+ * falling back to hinge pier or adjacent perpendicular corner within 0.6 m).
  */
 export function resolveDoorTagPosition(
     plan: FloorPlan,
@@ -2065,57 +2285,11 @@ export function resolveDoorTagPosition(
         };
     }
 
-    const hostWall = door.wallId ? plan.walls.find(w => w.id === door.wallId) : undefined;
-    const snap = hostWall
-        ? snapToNearestWall(door.position, [hostWall], Number.POSITIVE_INFINITY)
-        : snapToNearestWall(door.position, plan.walls, 60);
-    const wall = snap ? plan.walls.find(w => w.id === snap.wallId) : undefined;
-    if (!wall || !snap) return { error: `Could not locate host wall for door "${doorTag}".` };
-
-    const dx = wall.endPoint.x - wall.startPoint.x;
-    const dy = wall.endPoint.y - wall.startPoint.y;
-    const len = Math.hypot(dx, dy) || 1;
-    const ux = dx / len;
-    const uy = dy / len;
-
-    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
-    const halfDoor = (door.width || 0.9 * ppm) / 2;
-    const jambOffset = halfDoor + Math.max(12, 0.15 * ppm); // ~150 mm past door jamb
-
-    // Pick along-wall direction: latch side (+1) vs hinge side (-1); keep inside host room's wall segment.
-    const sign = doorSide.endsWith('hinge') ? -1 : 1;
-    const base = snap.position;
-    let candidate: Point = {
-        x: base.x + ux * jambOffset * sign,
-        y: base.y + uy * jambOffset * sign
-    };
-
-    let minProj = 8;
-    let maxProj = len - 8;
-    if (room) {
-        const seg = getRoomWallSegments(room, [wall])[0];
-        if (seg) {
-            const pA = (seg.start.x - wall.startPoint.x) * ux + (seg.start.y - wall.startPoint.y) * uy;
-            const pB = (seg.end.x - wall.startPoint.x) * ux + (seg.end.y - wall.startPoint.y) * uy;
-            minProj = Math.max(minProj, Math.min(pA, pB));
-            maxProj = Math.min(maxProj, Math.max(pA, pB));
-        }
+    const res = resolveDoorAdjacentSpot(plan, door, doorSide, room);
+    if ('error' in res) {
+        return { error: res.error.replace(/^Door /, `Door "${normalized}" `) };
     }
-
-    const proj = (candidate.x - wall.startPoint.x) * ux + (candidate.y - wall.startPoint.y) * uy;
-    if (proj < minProj || proj > maxProj) {
-        const flipped: Point = {
-            x: base.x - ux * jambOffset * sign,
-            y: base.y - uy * jambOffset * sign
-        };
-        const flippedProj = (flipped.x - wall.startPoint.x) * ux + (flipped.y - wall.startPoint.y) * uy;
-        if (flippedProj >= 8 && flippedProj <= len - 8) {
-            candidate = flipped;
-        }
-    }
-
-    const faceOutsideRoom = doorSide.startsWith('outside_');
-    return { position: candidate, wall, faceOutsideRoom };
+    return res;
 }
 
 export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {

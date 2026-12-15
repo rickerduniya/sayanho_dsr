@@ -397,16 +397,23 @@ export class LayoutAgentTools {
 
         if (purpose === 'beside_door') {
             const doors = getRoomDoorAdjacencies(plan, room);
+            const clearDoors = doors.filter(d => d.clearFound !== false);
             return {
                 roomId: room.id,
                 roomName: room.name,
                 purpose,
-                positions: doors.slice(0, count).map(d => ({
+                positions: clearDoors.slice(0, count).map(d => ({
                     position: roundPoint(findFreePosition(d.besideDoor, existing, 24)),
-                    reason: `Beside door ${d.doorId.slice(0, 12)}`
+                    reason: d.besideWallId && d.besideWallId !== d.wallId
+                        ? `Adjacent corner wall near door ${d.doorId.slice(0, 12)} (<= 0.6 m from jamb)`
+                        : `Beside door ${d.doorId.slice(0, 12)}`
                 })),
                 ...(doors.length === 0 ? {
                     note: 'No doors border this room. Use purpose="wall" instead.'
+                } : clearDoors.length === 0 ? {
+                    note: 'All doors in this room have blocked piers on both sides and adjacent corners within 0.6 m. Place using roomId + wallTag + offsetRatio on a clear wall.'
+                } : clearDoors.length < doors.length ? {
+                    note: 'Skipped door(s) whose latch, hinge, and adjacent corner piers within 0.6 m are blocked by openings.'
                 } : {})
             };
         }
@@ -648,6 +655,8 @@ export class LayoutAgentTools {
         let position: Point | null = null;
         let pinnedWall: Wall | undefined;
         let faceOutsideRoom = false;
+        let resolvedDoorTargetRoom: Room | undefined;
+        let isExitingRoomSide = false;
         let externalWallWarning: string | undefined;
         let acTier: 'external' | 'adjacent_to_external' | undefined;
         let oduExitWallTag: string | null | undefined;
@@ -695,19 +704,27 @@ export class LayoutAgentTools {
             position = res.position;
             pinnedWall = res.wall;
         } else if (args.doorTag) {
-            const res = resolveDoorTagPosition(plan, args.doorTag, args.doorSide ?? 'inside_latch', room);
+            const doorSide = args.doorSide ?? 'inside_latch';
+            const res = resolveDoorTagPosition(plan, args.doorTag, doorSide, room);
             if (isError(res)) return res;
             position = res.position;
             pinnedWall = res.wall;
             faceOutsideRoom = res.faceOutsideRoom;
+            resolvedDoorTargetRoom = res.targetRoom;
+            isExitingRoomSide = doorSide.startsWith('outside_');
         } else if (typeof args.x === 'number' && typeof args.y === 'number') {
             position = { x: args.x, y: args.y };
         } else if (room) {
             const anchor = args.anchor || (def.placementType === 'wall' ? 'wall' : 'center');
             if (anchor === 'beside_door') {
                 const doors = getRoomDoorAdjacencies(plan, room);
-                position = doors[0]?.besideDoor ?? null;
-                if (!position) {
+                const clearDoor = doors.find(d => d.clearFound !== false);
+                if (clearDoor) {
+                    position = clearDoor.besideDoor;
+                    if (clearDoor.besideWallId) {
+                        pinnedWall = plan.walls.find(w => w.id === clearDoor.besideWallId);
+                    }
+                } else {
                     const walls = getWallMountCandidates(room, plan.walls, 1);
                     position = walls[0]?.position ?? getRoomInteriorPoint(room);
                 }
@@ -810,7 +827,7 @@ export class LayoutAgentTools {
                 // point-board bases off the wall; nudging fixed them only
                 // because drag re-seats).
                 if (wall && needsWallSeating(args.type)) {
-                    const interiorRoom = room ?? findRoomForPoint(preSnap, plan.rooms)?.room
+                    const interiorRoom = resolvedDoorTargetRoom ?? room ?? findRoomForPoint(preSnap, plan.rooms)?.room
                         ?? findRoomForPoint(snap.position, plan.rooms)?.room;
                     let roomInterior = interiorRoom ? getRoomInteriorPoint(interiorRoom) : null;
                     if (faceOutsideRoom && roomInterior) {
@@ -829,18 +846,19 @@ export class LayoutAgentTools {
                     position = oriented.position;
                     rotation = oriented.rotation;
 
-                    if (faceOutsideRoom && room && isPointInRoom(position, room)) {
+                    const sideRoom = interiorRoom ?? room;
+                    if (faceOutsideRoom && sideRoom && isPointInRoom(position, sideRoom)) {
                         position = {
                             x: 2 * snap.position.x - position.x,
                             y: 2 * snap.position.y - position.y
                         };
                         rotation = normAngle(rotation + 180);
-                    } else if (!faceOutsideRoom && room && needsRoomSideSeating(args.type) && !isPointInRoom(position, room)) {
+                    } else if (!faceOutsideRoom && sideRoom && needsRoomSideSeating(args.type) && !isPointInRoom(position, sideRoom)) {
                         const reflected = {
                             x: 2 * snap.position.x - position.x,
                             y: 2 * snap.position.y - position.y
                         };
-                        if (isPointInRoom(reflected, room)) {
+                        if (isPointInRoom(reflected, sideRoom)) {
                             position = reflected;
                             rotation = normAngle(rotation + 180);
                         }
@@ -875,7 +893,7 @@ export class LayoutAgentTools {
         // switch boards, AC points and lights all came back roomId: null, which
         // drops them from per-room load totals and makes layout_validate report
         // them as floating outside the building.
-        const roomMatch = (room && !faceOutsideRoom)
+        const roomMatch = (room && !faceOutsideRoom && !isExitingRoomSide)
             ? { room, containment: 'inside' as const }
             : findRoomForPoint(position, plan.rooms);
         const resolvedRoom = roomMatch?.room;

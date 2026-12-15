@@ -23,6 +23,7 @@ import {
     getRoomWallSegments,
     getWallMountCandidates,
     getExternalWallMountCandidates,
+    getRoomDoorAdjacencies,
     findRoomForPoint,
     checkWallSeating,
     orientComponentOnWall,
@@ -584,5 +585,53 @@ describe('CPWD / IS 3646 / IS 2189 layout engineering helpers (Sprint 3)', () =>
         expect(candidates[0].placementTier).toBe('adjacent_to_external');
         expect(candidates[0].oduExitWallTag).toBeTruthy();
         expect(Math.abs(candidates[0].position.x - 200)).toBeLessThan(15);
+    });
+
+    it('makes doorTag and beside_door collision-aware across all wall openings with <=0.6m corner fallback', () => {
+        const plan = makePlan(); // room_left (0..200 x 0..200) @ 50 px/m
+        const leftRoom = plan.rooms.find(r => r.id === 'room_left')!;
+        const wBot = plan.walls.find(w => w.id === 'w_bottom_left')!;
+        expect(wBot).toBeDefined();
+
+        // Scenario A: D5 centered at x=80 on w_bottom_left; D6 at x=135 blocks latch pier -> flips to hinge pier (left)
+        plan.doors.push(
+            { id: 'd5', position: { x: 80, y: 200 }, width: 40, wallId: 'w_bottom_left', rotation: 0, type: 'single' },
+            { id: 'd6', position: { x: 135, y: 200 }, width: 40, wallId: 'w_bottom_left', rotation: 0, type: 'single' }
+        );
+        const mapsA = buildPlanTagMaps(plan);
+        const d5Tag = mapsA.doorIdToTag.get('d5')!;
+        const hingeFlip = resolveDoorTagPosition(plan, d5Tag, 'inside_latch', leftRoom);
+        expect('error' in hingeFlip).toBe(false);
+        if (!('error' in hingeFlip)) {
+            expect(hingeFlip.wall.id).toBe('w_bottom_left');
+            expect(hingeFlip.position.x).toBeLessThan(80 - 20);
+        }
+
+        // Scenario B: Put D5 near the left corner (x=30, jamb at x=10 = 0.2m from corner x=0), and window blocking latch pier (x=90)
+        plan.doors = [
+            { id: 'd5', position: { x: 30, y: 200 }, width: 40, wallId: 'w_bottom_left', rotation: 0, type: 'single' }
+        ];
+        plan.windows.push({ id: 'win_block_latch', position: { x: 90, y: 200 }, width: 65, height: 20, wallId: 'w_bottom_left' });
+
+        const cornerFallback = resolveDoorTagPosition(plan, 'D1', 'inside_latch', leftRoom);
+        expect('error' in cornerFallback).toBe(false);
+        if (!('error' in cornerFallback)) {
+            // Must land on adjacent perpendicular corner wall w_left within 0.6m (30px) of jamb (10,200)
+            expect(cornerFallback.wall.id).toBe('w_left');
+            expect(cornerFallback.position.x).toBe(0);
+            expect(Math.hypot(cornerFallback.position.x - 10, cornerFallback.position.y - 200)).toBeLessThanOrEqual(30);
+        }
+
+        const adj = getRoomDoorAdjacencies(plan, leftRoom);
+        expect(adj).toHaveLength(1);
+        expect(adj[0].clearFound).toBe(true);
+        expect(adj[0].besideWallId).toBe('w_left');
+
+        // Scenario C: Also block w_left within 0.6m of the corner -> must fail rather than jumping across the room
+        plan.windows.push({ id: 'win_block_corner', position: { x: 0, y: 170 }, width: 50, height: 20, wallId: 'w_left' });
+        const allBlocked = resolveDoorTagPosition(plan, 'D1', 'inside_latch', leftRoom);
+        expect('error' in allBlocked).toBe(true);
+        const adjBlocked = getRoomDoorAdjacencies(plan, leftRoom);
+        expect(adjBlocked[0].clearFound).toBe(false);
     });
 });
