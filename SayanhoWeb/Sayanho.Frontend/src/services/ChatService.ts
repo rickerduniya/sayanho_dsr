@@ -12,7 +12,8 @@ import { layoutAgentTools } from './LayoutAgentTools';
 import { LAYOUT_TO_SLD_MAP } from '../utils/ComponentMapping';
 import { useLayoutStore } from '../store/useLayoutStore';
 import { useStore } from '../store/useStore';
-import { getSkill, getSkillIndex } from '../agent/skills';
+import { getSkill, getSkillIndex, listSkillNames } from '../agent/skills';
+import { captureSinglePlanPreview } from '../agent/planImages';
 import { looksUnfinished } from '../agent/turnHeuristics';
 import { normalizeSldOperation, isNormalizeError } from '../agent/sldOperations';
 import type { AgentHooks } from '../agent/AgentController';
@@ -25,6 +26,7 @@ export interface ChatMessage {
     tool_calls?: any[];
     name?: string; // For tool responses in Gemini
     images?: string[]; // Array of base64 data URIs
+    imageKind?: 'base' | 'tagged_preview';
 }
 
 // Callbacks for diagram manipulation
@@ -287,6 +289,7 @@ export class ChatService {
      * we carry the image for the first few requests and drop it afterwards.
      */
     private imageRequestBudget = Number.POSITIVE_INFINITY;
+    private pendingPreviewImage: { caption: string; dataUri: string } | null = null;
 
     constructor() {
         this.reset();
@@ -308,6 +311,7 @@ export class ChatService {
         this.cachedToolMode = null;
         this.cancelActiveRequest();
         this.imageRequestBudget = Number.POSITIVE_INFINITY;
+        this.pendingPreviewImage = null;
         this.staticSystemPrompt = `You are the design agent for Sayanho, an electrical design application with two linked views:
 
 - LAYOUT: an architectural floor plan where physical devices are placed in rooms.
@@ -509,10 +513,9 @@ short; the user watches a live action log, so do not narrate every call.`;
         const userMessage: ChatMessage = { role: 'user', content: finalContent };
         if (images && images.length > 0) {
             userMessage.images = images;
-            // Enough turns for the agent to read labels and cross-check the
-            // detected geometry in Phase 0, then the attachment is dropped from
-            // subsequent requests. See imageRequestBudget.
-            this.imageRequestBudget = 4;
+            // Keep vision context alive across the multi-turn layout and
+            // self-critique workflow. See imageRequestBudget.
+            this.imageRequestBudget = 30;
         }
         this.history.push(userMessage);
 
@@ -883,6 +886,8 @@ short; the user watches a live action log, so do not narrate every call.`;
                     toolCallsExecuted += 1;
                 }
 
+                this.flushPendingPreviewImage();
+
                 if (deferredCallCount > 0) {
                     this.history.push({
                         role: 'user',
@@ -904,6 +909,8 @@ short; the user watches a live action log, so do not narrate every call.`;
         } catch (error: any) {
             console.error("LLM Error", error);
             throw new Error(error.message || "Failed to communicate with AI");
+        } finally {
+            this.pendingPreviewImage = null;
         }
     }
 
@@ -1013,6 +1020,27 @@ short; the user watches a live action log, so do not narrate every call.`;
         return this.imageRequestBudget > 0;
     }
 
+    private flushPendingPreviewImage(): void {
+        if (!this.pendingPreviewImage) return;
+        this.history.push({
+            role: 'user',
+            content: this.pendingPreviewImage.caption,
+            images: [this.pendingPreviewImage.dataUri],
+            imageKind: 'tagged_preview'
+        });
+        this.pendingPreviewImage = null;
+    }
+
+    private shouldIncludeMessageImages(msg: ChatMessage, msgIndex: number): boolean {
+        if (!this.shouldSendImages() || !msg.images || msg.images.length === 0) return false;
+        if (msg.imageKind !== 'tagged_preview') return true; // always keep base floor plan
+        // Keep only the single most recent tagged_preview message
+        for (let i = this.history.length - 1; i > msgIndex; i--) {
+            if (this.history[i].imageKind === 'tagged_preview') return false;
+        }
+        return true;
+    }
+
     private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any, signal?: AbortSignal): Promise<any> {
         const body: any = {
             model: model,
@@ -1041,19 +1069,17 @@ short; the user watches a live action log, so do not narrate every call.`;
      * across them instead of drifting per provider.
      */
     private buildOpenAiMessages(): any[] {
-        const includeImages = this.shouldSendImages();
-
-        return this.history.map(m => {
+        return this.history.map((m, idx) => {
             const msg: any = { role: m.role };
             if (m.tool_calls) msg.tool_calls = m.tool_calls;
             if (m.tool_call_id) msg.tool_call_id = m.tool_call_id;
             if (m.name) msg.name = m.name;
 
-            if (m.role === 'user' && m.images && m.images.length > 0 && includeImages) {
+            if (m.role === 'user' && this.shouldIncludeMessageImages(m, idx)) {
                 // Multimodal content array
                 msg.content = [
                     { type: 'text', text: m.content },
-                    ...m.images.map(img => ({
+                    ...m.images!.map(img => ({
                         type: 'image_url',
                         image_url: { url: img } // img is already data URI
                     }))
@@ -1145,9 +1171,9 @@ short; the user watches a live action log, so do not narrate every call.`;
     private convertHistoryToGemini(history: ChatMessage[]): { contents: any[], systemInstruction: string } {
         let systemInstruction = "";
         const contents: any[] = [];
-        const includeImages = this.shouldSendImages();
 
-        for (const msg of history) {
+        for (let idx = 0; idx < history.length; idx++) {
+            const msg = history[idx];
             if (msg.role === 'system') {
                 continue;
             }
@@ -1159,8 +1185,8 @@ short; the user watches a live action log, so do not narrate every call.`;
             }
 
             // Image content
-            if (msg.role === 'user' && msg.images && msg.images.length > 0 && includeImages) {
-                msg.images.forEach(imgDataUri => {
+            if (msg.role === 'user' && this.shouldIncludeMessageImages(msg, idx)) {
+                msg.images!.forEach(imgDataUri => {
                     const matches = imgDataUri.match(/^data:([^;]+);base64,(.+)$/);
                     if (matches && matches.length === 3) {
                         parts.push({
@@ -1596,8 +1622,53 @@ short; the user watches a live action log, so do not narrate every call.`;
             case 'layout_set_room_info':
                 return layoutAgentTools.setRoomInfo(args);
 
-            case 'layout_set_rooms_info':
-                return layoutAgentTools.setRoomsInfo(args.rooms, args.planId);
+            case 'layout_set_rooms_info': {
+                const res = layoutAgentTools.setRoomsInfo(args.rooms, args.planId);
+                if (res && !res.error) {
+                    const state = useLayoutStore.getState();
+                    const plan = args.planId
+                        ? state.floorPlans.find(p => p.id === args.planId)
+                        : state.getCurrentFloorPlan();
+                    if (plan) {
+                        const tagged = await captureSinglePlanPreview(plan, { includeTags: true, annotate: true });
+                        if (tagged) {
+                            this.pendingPreviewImage = {
+                                caption: 'Tagged Working Plan attached: walls are labeled W1..Wn (>=0.6 m), doors D1..Dn, with your committed room names. Use these visual tags when choosing walls and doors.',
+                                dataUri: tagged.dataUri
+                            };
+                        }
+                    }
+                }
+                return res;
+            }
+
+            case 'layout_capture_annotated_preview': {
+                const state = useLayoutStore.getState();
+                const plan = args.planId
+                    ? state.floorPlans.find(p => p.id === args.planId)
+                    : state.getCurrentFloorPlan();
+                if (!plan) return { error: 'No active floor plan found.' };
+                const preview = await captureSinglePlanPreview(plan, {
+                    includeTags: args.includeTags !== false,
+                    annotate: true,
+                    roomId: args.roomId
+                });
+                if (!preview) return { error: 'Could not render preview image (no background image on this plan).' };
+                this.pendingPreviewImage = {
+                    caption: args.roomId
+                        ? `Zoomed annotated preview for room ${args.roomId} (${preview.annotatedComponents} placed components). Audit placement quality and fix any issues.`
+                        : `Annotated layout preview (${preview.annotatedComponents} placed components). Audit across Standards, Architect, and Occupant lenses.`,
+                    dataUri: preview.dataUri
+                };
+                return {
+                    ok: true,
+                    planId: plan.id,
+                    roomId: args.roomId ?? null,
+                    annotatedComponents: preview.annotatedComponents,
+                    widthPx: preview.widthPx,
+                    heightPx: preview.heightPx
+                };
+            }
 
             case 'layout_connect_components':
                 return layoutAgentTools.connectComponents(args);
@@ -2863,6 +2934,22 @@ short; the user watches a live action log, so do not narrate every call.`;
     private buildAllTools() {
         // Helper to construct definition
         const f = (name: string, description: string, parameters: any) => ({ name, description, parameters });
+        const placeComponentProperties = {
+            type: { type: "string", description: "Layout component type from the catalog, e.g. 'tube_light'" },
+            x: { type: "number" },
+            y: { type: "number" },
+            roomId: { type: "string" },
+            wallTag: { type: "string", description: "Exact wall tag from the Tagged Working Plan (e.g. 'W3') to mount directly on that wall." },
+            offsetRatio: { type: "number", description: "Fractional position along wallTag from 0.0 to 1.0 (default 0.5)." },
+            doorTag: { type: "string", description: "Exact door tag from the Tagged Working Plan (e.g. 'D2') for switchboards or call bells." },
+            doorSide: { type: "string", description: "One of: inside_latch, outside_latch, inside_hinge, outside_hinge (use outside_latch for bathroom/toilet switchboards)." },
+            anchor: { type: "string", description: "'center' | 'wall' | 'external_wall' | 'beside_door' — used when x/y and wallTag/doorTag are omitted. 'external_wall' is forced for ac_point and exhaust_fan." },
+            rotation: { type: "number", description: "Clockwise degrees. Ignored for lights, switch boards, AC and geyser points — wall seating sets orientation automatically (omit it). Only meaningful for other wall-mounted types." },
+            snapToWall: { type: "boolean", description: "Defaults to true for wall-mounted types. For lights, switch boards, AC and geyser points it also seats the fitting just inside the served room (re-seats when dragged across a partition wall) — do not combine with an explicit rotation." },
+            label: { type: "string" },
+            wattage: { type: "number", description: "Overrides the catalog default. Only set when the user specified a rating." },
+            planId: { type: "string" }
+        };
 
         return [
             f("execute_query", "Execute a read-only SQL query on the application database.", {
@@ -3066,7 +3153,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 properties: {
                     name: {
                         type: "string",
-                        description: "One of: electrical-design-workflow, load-placement, board-sizing, connection-rules, cpwd-commercial-systems"
+                        description: `One of: ${listSkillNames().join(', ')}`
                     }
                 },
                 required: ["name"]
@@ -3129,20 +3216,9 @@ short; the user watches a live action log, so do not narrate every call.`;
                 },
                 required: ["requests"]
             }),
-            f("layout_place_component", "Place one component on the floor plan. Give explicit x/y (your own computed point or a suggested one), or a roomId plus anchor. Explicit ceiling-fan points outside every room are refused; sweep overlaps are validated.", {
+            f("layout_place_component", "Place one component on the floor plan. Give wallTag/doorTag from the Tagged Working Plan, explicit x/y, or a roomId plus anchor. Explicit ceiling-fan points outside every room are refused; sweep overlaps are validated.", {
                 type: "object",
-                properties: {
-                    type: { type: "string", description: "Layout component type from the catalog, e.g. 'tube_light'" },
-                    x: { type: "number" },
-                    y: { type: "number" },
-                    roomId: { type: "string" },
-                    anchor: { type: "string", description: "'center' | 'wall' | 'external_wall' | 'beside_door' — used when x/y are omitted. 'external_wall' is forced for ac_point and exhaust_fan." },
-                    rotation: { type: "number", description: "Clockwise degrees. Ignored for lights, switch boards, AC and geyser points — wall seating sets orientation automatically (omit it). Only meaningful for other wall-mounted types." },
-                    snapToWall: { type: "boolean", description: "Defaults to true for wall-mounted types. For lights, switch boards, AC and geyser points it also seats the fitting just inside the served room (re-seats when dragged across a partition wall) — do not combine with an explicit rotation." },
-                    label: { type: "string" },
-                    wattage: { type: "number", description: "Overrides the catalog default. Only set when the user specified a rating." },
-                    planId: { type: "string" }
-                },
+                properties: placeComponentProperties,
                 required: ["type"]
             }),
             f("layout_place_components", "Place many components in one call. Strongly preferred over repeated single placements — use one call per room.", {
@@ -3151,7 +3227,11 @@ short; the user watches a live action log, so do not narrate every call.`;
                     components: {
                         type: "array",
                         description: "Array of placement specs, same shape as layout_place_component",
-                        items: { type: "object" }
+                        items: {
+                            type: "object",
+                            properties: placeComponentProperties,
+                            required: ["type"]
+                        }
                     },
                     planId: { type: "string" }
                 },
@@ -3247,6 +3327,14 @@ short; the user watches a live action log, so do not narrate every call.`;
                     planId: { type: "string" }
                 },
                 required: ["rooms"]
+            }),
+            f("layout_capture_annotated_preview", "Render and attach the current floor plan with all placed electrical symbols and W1..Wn / D1..Dn tags (optionally zoomed to a single roomId) for visual self-critique before review or SLD generation.", {
+                type: "object",
+                properties: {
+                    planId: { type: "string", description: "Optional floor plan ID (defaults to active plan)." },
+                    roomId: { type: "string", description: "Optional room ID for a zoomed crop around that room." },
+                    includeTags: { type: "boolean", description: "Overlay W1..Wn wall and D1..Dn door tags (default true)." }
+                }
             }),
             f("layout_connect_components", "Draw a physical conduit route between two placed components on the plan. This is NOT the electrical connection — use connect_items in the SLD for that.", {
                 type: "object",

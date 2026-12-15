@@ -60,73 +60,47 @@ in order. Do not skip ahead: later phases depend on ids produced by earlier ones
 **Milestone: report the room list with areas, plus any detection discrepancies you
 found, before placing anything.**
 
-## Phase 1 — Place the loads
+## Layout-First Execution (Layers 1–6)
 
-Loads first, boards second. The number and position of the loads determines how
-many boards you need and where they go — doing it the other way round means
-resizing boards later.
+Electrical layout making is your **top-priority job**. On every room, inspect the floor plan image visually and reason from three perspectives:
+1. **Electrical Standards Engineer** (IS 732:2019, IS 3646, IS 3043, NBC 2016 Part 8 Sec 2, CPWD Part I & II),
+2. **Electrical Architect** (clear wall spans, visual symmetry, glare/shadow avoidance, fixture separation),
+3. **Building Occupant** (immediate latch-side switching, furniture-aligned sockets, draft-free AC throw, zero fan-blade strobe).
 
-Per room, follow `load-placement` skill for quantities. For each room:
+Work strictly in layer order. Load each layer's specialist skill via `load_skill` right before placing that layer, pass its Self-Check Gate, and batch aggressively (`layout_suggest_positions_batch` + `layout_place_components`).
 
-1. `layout_suggest_positions_batch` — ask for every purpose you need in one call:
-   `[{roomId, purpose: "ceiling", count: 1}, {roomId, purpose: "wall", count: 4},
-   {roomId, purpose: "external_wall", count: 1}]`. Cover several rooms in the same
-   call. This is the most-called tool in a design run, and one call per purpose per
-   room is the single biggest waste of turns.
-2. `layout_place_components` with one batch per room (lights + fans together).
+### Layer 1 — Fans & Ventilation (`load_skill("specialist-fans-ventilation")`)
+- Place ceiling fans (`bldc_ceiling_fan` default) **first** so 1200 mm fan sweeps define ceiling geometry and strobe-free zones.
+- Place `exhaust_fan` on **external boundary walls only** (`purpose: "external_wall"`) in bathrooms, toilets, and kitchens.
 
-Ceiling-mounted: `ceiling_fan_point` only.
-Wall-mounted: `bulb` and `tube_light` (**all lights go on walls, never the
-ceiling** — see `load-placement` Section 2.1), `exhaust_fan` (bathrooms/kitchen,
-**`purpose: "external_wall"` — boundary wall only, never a partition wall**),
-`call_bell` (main entrance only, outside the entry door).
+### Layer 2 — Lighting (`load_skill("specialist-lighting")`)
+- Score each room's walls visually (avoid window walls, wardrobe walls, crowded door walls) and place residential wall-mounted `tube_light`, `bulb`, or weatherproof `led_bulkhead` fixtures (**never on the ceiling**).
+- For commercial/institutional false-ceiling rooms, load `cpwd-commercial-systems` and call `layout_suggest_led_grid`.
 
-Batch aggressively. One `layout_place_components` call per room, not one call per
-bulb.
+### Layer 3 — Point Switch Boards & Call Bell (`load_skill("specialist-switchboards")`)
+- Count **actual placed** Layer 1 + Layer 2 loads per room (`max(ceil(loads / 9), ceil(watts / 800))`).
+- Inspect door swing arcs visually and place `point_switch_board` on the **latch side** (NEVER hinge side behind an open door).
+- For `bathroom` and `toilet`, ALWAYS place the switchboard **OUTSIDE** next to the door latch.
+- Place `call_bell` outside the main entrance door on the latch side.
 
-Read the placement result. Each entry reports `roomId` and, when the point fell
-outside every room, a `warning`. A component with `roomId: null` is missing from
-per-room load totals — fix it there and then rather than at the end.
+### Layer 4 — Plug Points & Sockets (`load_skill("specialist-plug-sockets")`)
+- Place `avg_5a_switch_board` (6A) and `power_socket_16a` (16A) at visually identified occupant furniture zones (bedside headboard, TV wall opposite sofa, kitchen counter `>= 0.6 m` clear of sink & hob, study desk). **0** general sockets in wet rooms.
+- Decide circuit routing: dedicated `SPN DB` way by default, **or** `Point Switch Board` internal bars when no spare SPN DB way exists or no SPN DB is nearby (strictly within `<= 9` outputs & `<= 800 W`; never for 16A/AC/geyser).
 
-**Milestone: report placed load counts per room.**
+### Layer 5 — Dedicated Heavy Appliances (`load_skill("specialist-hvac-waterheating")`)
+- Place `ac_point` / `split_ac` on **external boundary walls only** (`purpose: "external_wall"`), avoiding direct throw onto bed pillows or open entry doors, and `>= 0.6 m` clear of `tube_light`.
+- Place `geyser_point` in `bathroom` wet/shower zones (`>= 0.6 m` clear of shower spray and on a separate wall segment from `exhaust_fan`). Never in WC-only `toilet` unless requested.
 
-## Phase 2 — Place the switch boards
+### Layer 6 — Distribution Boards & Layout Sign-Off (`load_skill("board-sizing")`)
+- Call `layout_get_placed_components` and `layout_get_load_summary`, then size and place: `spn_db` → `htpn_db` → `vtpn_db` (only if 2+ HTPNs or heavy 3-Ph feeders) → commercial panels (if applicable) → `source`.
+- Run `layout_validate` and fix every error/warning (floating fittings, wet-room violations, sweep collisions, partition-wall ACs/exhausts) before proceeding.
+- Call `layout_capture_annotated_preview` (full plan, plus zoomed `roomId` crops for any complex merged hall or tight wet room). Audit the rendered image across 3 lenses:
+  1. **Standards**: ACs/exhausts on external perimeter walls, bathroom switchboards outside, zero 5A boards in wet rooms, clear fan sweeps.
+  2. **Architect**: visual symmetry, no tube light crowded within `< 0.6 m` of an AC, no switchboard over a door/window span.
+  3. **Occupant**: switchboards on the true latch side, bedroom light not glaring over pillows, AC not blowing onto bed/door, sockets aligned with furniture.
+- Fix any visual defects in **at most 1 consolidated pass** (`layout_update_components` / `layout_delete_component`) before calling `request_review`.
 
-1. Every room with lights or fans needs at least one `point_switch_board`.
-   Position: `layout_suggest_positions` with `purpose: "beside_door"`, falling
-   back to `purpose: "wall"` when the room has no door on record.
-2. A Point Switch Board has **9 outputs (out1..out9)**. Each output feeds exactly
-   one load. A room with more than 9 lights and fans needs a second board.
-3. Place `avg_5a_switch_board` (5A socket board) in every habitable room —
-   bedrooms, living, dining, kitchen, office. Not in bathrooms or toilets.
-   Position on a wall, away from the wet area.
-
-## Phase 3 — Place the dedicated-circuit appliances
-
-These do **not** go through a Point Switch Board. They are dedicated circuits fed
-straight from an HTPN way.
-
-- `ac_point` — one per bedroom and living room. Place high on a **boundary
-  (external) wall — never a partition wall**, using
-  `purpose: "external_wall"`; prefer the boundary wall opposite the door.
-- `geyser_point` — one per bathroom that has one. Place on the wall, near the
-  ceiling, in the wet area.
-
-## Phase 4 — Place the distribution boards
-
-Read `board-sizing` skill and compute counts from actual placed items, not from
-estimates. Then place, in this order:
-
-1. `spn_db` — sized per `board-sizing`. Position centrally in the corridor or
-   hallway, close to the rooms it serves.
-2. `htpn_db` — feeds the SPN DBs and every dedicated appliance circuit. Position
-   near the service entry.
-3. `vtpn_db` — **only if you need more than one HTPN** or heavy 3-phase feeders (such as `Lifts` or `cassette_ac`). Feeds the HTPNs.
-4. Commercial / Institutional additions (load `cpwd-commercial-systems` when present): `lt_cubical_panel`, `rising_mains` (in `electrical_shaft`), `busbar_chamber`, `dg_set` + `change_over`, `apfc_panel`, `ups`, `vcb_panel`, `transformer`, `cable_tray`, `earthing_station`, `lightning_conductor`, and FDA `facp` / detectors.
-5. `source` — one per building, at the service entry point (or behind `VCB Panel` → `Transformer` → `LT Cubical Panel` in HT substation schemes).
-
-**Milestone: report the board schedule (type, way count, what each feeds) before
-generating the SLD.**
+**Milestone: report placed load counts per room and the complete board schedule (type, way count, what each feeds, including any PSB internal-bar sockets) via `request_review` before generating the SLD.**
 
 ## Phase 5 — Generate the schematic
 

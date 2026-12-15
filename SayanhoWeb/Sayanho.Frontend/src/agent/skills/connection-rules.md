@@ -91,14 +91,19 @@ PointSwitchBoard.in ← SPN_DB.outN
 
 One board per SPN DB way.
 
-### 3. Avg. 5A Switch Board → SPN DB
+### 3. Avg. 5A Switch Board → SPN DB (or Point Switch Board Internal Bars)
 
+- **Primary (Preferred — Dedicated SPN DB Way)**:
 ```
 Avg5ASwitchBoard.in ← SPN_DB.outN
 ```
+  Use a dedicated `SPN DB` way whenever an SPN DB is nearby and has spare outgoing ways.
 
-The 5A board represents a whole socket circuit, so it takes its own SPN DB way.
-It does **not** hang off a Point Switch Board.
+- **Permitted Fallback (Point Switch Board Internal Bars)**:
+```
+Avg5ASwitchBoard.in ← PointSwitchBoard.outN
+```
+  A light-duty 6A/5A `Avg. 5A Switch Board` **may** connect to a free output / internal bus bar of the room's `Point Switch Board` when **no spare outgoing way exists in the SPN DB** or **no SPN DB is nearby**—provided the `Point Switch Board` stays within **<= 9 physical outputs** and **<= 800 W / 10 points** total sub-circuit load (IS 732). **Never** connect 16A power sockets, AC, or geyser points to a Point Switch Board.
 
 ### 4. Dedicated appliances → HTPN
 
@@ -186,7 +191,7 @@ unfed loads as complete.
 ## Common mistakes to avoid
 
 - Wiring a bulb straight to an SPN DB way. It goes via a Point Switch Board.
-- Hanging the 5A board off a Point Switch Board. It takes its own SPN DB way.
+- Hanging a 16A power socket, AC, or geyser off a Point Switch Board (only light-duty 5A/6A sockets may tap a PSB internal bar when no spare SPN DB way/nearby SPN DB exists, and only within <= 9 outputs / 800 W).
 - Putting an AC or geyser on a Point Switch Board. They are dedicated HTPN
   circuits.
 - Using `out1` on an HTPN. HTPN outputs are always phase-suffixed.

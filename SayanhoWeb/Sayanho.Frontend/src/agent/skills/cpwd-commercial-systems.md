@@ -1,3 +1,9 @@
+---
+name: cpwd-commercial-systems
+description: CPWD DSR 2025 & IS 3646 commercial/institutional design rules: lumen-method LED grids (layout_suggest_led_grid), AC tonnage sizing (layout_suggest_ac_sizing), substation/DG/UPS/APFC/Lifts, IS 2189 Fire Alarm, and CPWD BOQ estimate summary.
+appliesTo: layout+sld
+---
+
 # CPWD Commercial, Institutional & Substation Systems Skill
 
 Load this skill whenever the building includes commercial/institutional spaces (`conference_hall`, `classroom_lab`, `server_it_room`, `substation_room`, `electrical_shaft`, `outdoor_campus`), addressable lighting/HVAC sizing, standby power (`DG Set`, `UPS`, `APFC Panel`, `VCB Panel`, `Transformer`, `Lifts`), fire detection (`IS 2189`), or CPWD DSR 2025 cost estimation.
@@ -11,7 +17,7 @@ Do **not** guess luminaire counts in commercial rooms. Call `layout_suggest_led_
 - **`led_batten_4ft`** (`20W`): `corridor`, `staircase`, `storage`, `utility`, `parking`, `electrical_shaft`, `substation_room`.
 - **`led_downlight`** (`12W–18W`): `foyer`, false-ceiling cabins, executive waiting areas.
 
-Place every returned grid point with `layout_place_components` — ceiling LED grids sit inside the room polygon without `purpose: "wall"`.
+Place every returned grid point with `layout_place_components` — ceiling LED grids sit inside the room polygon without `purpose: "wall"`. Keep ceiling panels `>= 0.9 m` clear of any Layer 1 ceiling fan hub to prevent blade-strobe flicker (see `specialist-lighting`).
 
 ---
 

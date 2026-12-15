@@ -459,7 +459,8 @@ namespace Sayanho.Core.Logic
                         c.SourceItem != null &&
                         c.SourceItem.UniqueID == item.UniqueID &&
                         !c.IsVirtual &&
-                        !IsEarthingConnectorConn(c));
+                        !IsEarthingConnectorConn(c) &&
+                        !string.Equals(c.TargetItem?.Name, "Avg. 5A Switch Board", StringComparison.OrdinalIgnoreCase));
                     int qtyPoints = points > 0 ? points : 1;
                     AddBoqLine(item.Name, props, sheetName, roomLabel, qtyPoints,
                         unitOverride: "Point",

@@ -27,6 +27,7 @@ import { FloorPlan, LayoutComponentType } from '../types/layout';
 import { layoutImageStore } from '../utils/LayoutImageStore';
 import { LAYOUT_COMPONENT_DEFINITIONS, getScaledComponentSize } from '../utils/LayoutComponentDefinitions';
 import { api } from '../services/api';
+import { buildPlanTagMaps, getRoomBounds, getRoomInteriorPoint } from '../utils/PlacementGeometry';
 
 /**
  * Longest edge, in pixels, of the image we send.
@@ -324,6 +325,70 @@ async function drawComponents(
     return { drawn, types };
 }
 
+export interface CapturePlanImageOptions {
+    annotate?: boolean;
+    /** Stamp W1..Wn, D1..Dn, and room name pills onto the canvas. */
+    includeTags?: boolean;
+    /** Optional roomId to crop and zoom into a single room (+15% margin). */
+    roomId?: string;
+}
+
+function drawPill(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    text: string,
+    bgColor: string,
+    fontSize = 11
+) {
+    ctx.save();
+    ctx.font = `bold ${fontSize}px sans-serif`;
+    const metrics = ctx.measureText(text);
+    const padX = 4;
+    const padY = 2;
+    const w = metrics.width + padX * 2;
+    const h = fontSize + padY * 2;
+
+    ctx.fillStyle = bgColor;
+    ctx.beginPath();
+    ctx.roundRect(x - w / 2, y - h / 2, w, h, 3);
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x, y + 0.5);
+    ctx.restore();
+}
+
+function drawPlanTags(ctx: CanvasRenderingContext2D, plan: FloorPlan, scale: number) {
+    const tags = buildPlanTagMaps(plan);
+
+    // 1. Room names (subtle dark pill at room center)
+    for (const room of plan.rooms) {
+        const label = room.name?.trim() || tags.roomIdToTag.get(room.id);
+        if (!label) continue;
+        const c = getRoomInteriorPoint(room);
+        drawPill(ctx, c.x * scale, c.y * scale, label, 'rgba(15, 23, 42, 0.72)', 11);
+    }
+
+    // 2. Wall tags W1..Wn (>= 0.6 m walls only)
+    for (const wall of plan.walls) {
+        const tag = tags.wallIdToTag.get(wall.id);
+        if (!tag) continue;
+        const mx = ((wall.startPoint.x + wall.endPoint.x) / 2) * scale;
+        const my = ((wall.startPoint.y + wall.endPoint.y) / 2) * scale;
+        drawPill(ctx, mx, my, tag, 'rgba(30, 58, 138, 0.88)', 10);
+    }
+
+    // 3. Door tags D1..Dn
+    for (const door of plan.doors) {
+        const tag = tags.doorIdToTag.get(door.id);
+        if (!tag) continue;
+        drawPill(ctx, door.position.x * scale, door.position.y * scale, tag, 'rgba(180, 83, 9, 0.92)', 10);
+    }
+}
+
 /**
  * Load, downscale and re-encode a stored plan image, optionally with the placed
  * components drawn on top.
@@ -331,7 +396,7 @@ async function drawComponents(
  * Returns null rather than throwing: a missing or corrupt image should degrade
  * the run to vector-only, not abort it.
  */
-async function prepareImage(plan: FloorPlan, annotate: boolean): Promise<PlanImage | null> {
+async function prepareImage(plan: FloorPlan, options: CapturePlanImageOptions = {}): Promise<PlanImage | null> {
     if (!plan.backgroundImageId) return null;
 
     try {
@@ -372,19 +437,64 @@ async function prepareImage(plan: FloorPlan, annotate: boolean): Promise<PlanIma
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, 0, 0, width, height);
 
+        if (options.includeTags) {
+            drawPlanTags(ctx, plan, scale);
+        }
+
+        const annotate = options.annotate !== false;
         const overlay = annotate
             ? await drawComponents(ctx, plan, scale)
             : { drawn: 0, types: [] as LayoutComponentType[] };
 
-        const encoded = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
+        let outCanvas = canvas;
+        let outWidth = width;
+        let outHeight = height;
+
+        if (options.roomId) {
+            const targetRoom = plan.rooms.find(r => r.id === options.roomId);
+            const bounds = targetRoom ? getRoomBounds(targetRoom) : null;
+            if (bounds) {
+                const padX = Math.max(60, bounds.width * 0.15);
+                const padY = Math.max(60, bounds.height * 0.15);
+                const cropX1 = Math.max(0, bounds.x1 - padX);
+                const cropY1 = Math.max(0, bounds.y1 - padY);
+                const cropX2 = Math.min(planW, bounds.x2 + padX);
+                const cropY2 = Math.min(planH, bounds.y2 + padY);
+
+                const sx = Math.max(0, Math.floor(cropX1 * scale));
+                const sy = Math.max(0, Math.floor(cropY1 * scale));
+                const sw = Math.max(1, Math.min(width - sx, Math.ceil((cropX2 - cropX1) * scale)));
+                const sh = Math.max(1, Math.min(height - sy, Math.ceil((cropY2 - cropY1) * scale)));
+
+                const cropLongEdge = Math.max(sw, sh);
+                const cropScale = cropLongEdge > 900 ? 900 / cropLongEdge : 1;
+                outWidth = Math.max(1, Math.round(sw * cropScale));
+                outHeight = Math.max(1, Math.round(sh * cropScale));
+
+                const cropCanvas = document.createElement('canvas');
+                cropCanvas.width = outWidth;
+                cropCanvas.height = outHeight;
+                const cropCtx = cropCanvas.getContext('2d');
+                if (cropCtx) {
+                    cropCtx.fillStyle = '#ffffff';
+                    cropCtx.fillRect(0, 0, outWidth, outHeight);
+                    cropCtx.imageSmoothingEnabled = true;
+                    cropCtx.imageSmoothingQuality = 'high';
+                    cropCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, outWidth, outHeight);
+                    outCanvas = cropCanvas;
+                }
+            }
+        }
+
+        const encoded = outCanvas.toDataURL('image/jpeg', JPEG_QUALITY);
         const approxKb = Math.round((encoded.length * 0.75) / 1024);
 
         return {
             planId: plan.id,
             planName: plan.name,
             dataUri: encoded,
-            widthPx: width,
-            heightPx: height,
+            widthPx: outWidth,
+            heightPx: outHeight,
             approxKb,
             annotatedComponents: overlay.drawn,
             annotatedTypes: overlay.types
@@ -393,6 +503,13 @@ async function prepareImage(plan: FloorPlan, annotate: boolean): Promise<PlanIma
         console.warn(`[planImages] Could not prepare image for plan "${plan.name}"`, error);
         return null;
     }
+}
+
+export async function captureSinglePlanPreview(
+    plan: FloorPlan,
+    options: CapturePlanImageOptions = {}
+): Promise<PlanImage | null> {
+    return prepareImage(plan, { annotate: true, includeTags: true, ...options });
 }
 
 /**
@@ -424,7 +541,7 @@ export async function collectPlanImages(
     const skipped = withImage.slice(MAX_IMAGES).map(p => p.name);
 
     const annotate = options.annotate !== false;
-    const prepared = await Promise.all(selected.map(p => prepareImage(p, annotate)));
+    const prepared = await Promise.all(selected.map(p => prepareImage(p, { annotate })));
     const images = prepared.filter((i): i is PlanImage => i !== null);
 
     return { images, plansWithoutImage, skipped };

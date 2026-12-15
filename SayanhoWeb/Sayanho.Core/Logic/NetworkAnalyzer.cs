@@ -1552,6 +1552,40 @@ namespace Sayanho.Core.Logic
                 }
             }
 
+            // 3b. IS 732 light-and-fan sub-circuit limit on Point Switch Boards (<= 10 points & <= 800 W)
+            foreach (var psb in allItems.Where(i => i.Name == "Point Switch Board"))
+            {
+                var outgoing = allConnectors
+                    .Where(c => c.SourceItem?.UniqueID == psb.UniqueID && !c.IsVirtual && !IsEarthingConnector(c) && c.TargetItem != null)
+                    .ToList();
+                int pointCount = outgoing.Count;
+                double totalWatts = outgoing.Sum(c =>
+                {
+                    var target = c.TargetItem!;
+                    if (TryParseLoadWatts(target, out double parsedWatts) && parsedWatts > 0)
+                        return parsedWatts;
+                    return target.Name switch
+                    {
+                        "Avg. 5A Switch Board" => 150.0,
+                        "BLDC Fan" => 35.0,
+                        "Ceiling Fan" => 52.0,
+                        "Exhaust Fan" => 40.0,
+                        "Tube Light" => 18.0,
+                        "LED Light" => 18.0,
+                        "Bulb" => 9.0,
+                        "Call Bell" => 5.0,
+                        _ => 60.0
+                    };
+                });
+
+                if (pointCount > 10 || totalWatts > 800.0)
+                {
+                    findings.Add(
+                        $"[IS 732 Sub-Circuit] Point Switch Board ({psb.UniqueID}) feeds {pointCount} point(s) / {totalWatts:F0} W, exceeding the 10-point / 800 W limit. Split loads or move 5A sockets to a dedicated SPN DB way."
+                    );
+                }
+            }
+
             // 4. Flag legacy WB PWD "Avg. 5A Switch Board" items
             int legacySb = allItems.Count(i => i.Name == "Avg. 5A Switch Board");
             if (legacySb > 0)

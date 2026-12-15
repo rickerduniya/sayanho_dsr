@@ -347,6 +347,134 @@ public class AuditRegressionTests
         Assert.False(downstreamCalled);
     }
 
+    [Fact]
+    public void PointSwitchBoard_DualTopology_PhaseCompatibility_Is732Audit_And_EstimateNoDoubleCount()
+    {
+        EnsureDbInitialized();
+
+        var psbProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Point Switch Board", 2).Properties.First();
+        var sockProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Avg. 5A Switch Board", 2).Properties.First();
+        var ledProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("LED Light", 2).Properties.First();
+
+        CanvasItem MakePsb(string id) => new()
+        {
+            UniqueID = id,
+            Name = "Point Switch Board",
+            Properties = new List<Dictionary<string, string>> { new(psbProps) }
+        };
+
+        CanvasItem Make5A(string id, string power = "150 W") => new()
+        {
+            UniqueID = id,
+            Name = "Avg. 5A Switch Board",
+            Properties = new List<Dictionary<string, string>> { new(sockProps) { ["Power"] = power } }
+        };
+
+        CanvasItem MakeLight(string id, string name, string power) => new()
+        {
+            UniqueID = id,
+            Name = name,
+            Properties = new List<Dictionary<string, string>> { new(ledProps) { ["Power"] = power } }
+        };
+
+        CanvasItem MakeFan(string id, string power = "35 W") => new()
+        {
+            UniqueID = id,
+            Name = "BLDC Fan",
+            Properties = new List<Dictionary<string, string>> { new() { ["Power"] = power } }
+        };
+
+        // 1. PhaseCompatibility must accept Point Switch Board (out1) -> Avg. 5A Switch Board (in)
+        var psbOk = MakePsb("psb-ok");
+        var sockOk = Make5A("sock-ok");
+        var (ok, err) = PhaseCompatibility.ValidateConnectionPhase(psbOk, "out1", sockOk, "in");
+        Assert.True(ok, err);
+        Assert.Null(err);
+
+        // 2. Within <= 9 outputs and <= 800 W: 2 lights (36 W) + 1 fan (35 W) + 1 PSB-tapped 5A (150 W) = 4 pts, 221 W
+        var l1 = MakeLight("l-1", "Tube Light", "18 W");
+        var l2 = MakeLight("l-2", "Tube Light", "18 W");
+        var f1 = MakeFan("f-1", "35 W");
+        var okSheet = new CanvasSheet
+        {
+            SheetId = "ok-sheet",
+            Name = "OK Floor",
+            CanvasItems = new List<CanvasItem> { psbOk, l1, l2, f1, sockOk },
+            StoredConnectors = new List<Connector>
+            {
+                new(psbOk, "out1", l1, "in") { MaterialType = "Wiring", Length = 5 },
+                new(psbOk, "out2", l2, "in") { MaterialType = "Wiring", Length = 5 },
+                new(psbOk, "out3", f1, "in") { MaterialType = "Wiring", Length = 5 },
+                new(psbOk, "out4", sockOk, "in") { MaterialType = "Wiring", Length = 6 }
+            }
+        };
+
+        var okAnalyzer = new NetworkAnalyzer(new List<CanvasSheet> { okSheet });
+        okAnalyzer.AnalyzeNetwork();
+        var okFindings = okAnalyzer.RunCpwdComplianceAudit();
+        Assert.DoesNotContain(okFindings, f => f.Contains("[IS 732 Sub-Circuit]"));
+
+        // CpwdEstimateEngine must exclude PSB-tapped Avg. 5A Switch Board from PSB point count:
+        // 3 light/fan points from PSB + 1 Avg. 5A Switch Board (aliased to Point Switch Board row) = 4 (not double-counted as 5)
+        var estimateSummary = new CpwdEstimateEngine().GenerateEstimateSummary(new CpwdEstimateRequest
+        {
+            Sheets = new List<CanvasSheet> { okSheet },
+            Options = new CpwdEstimateOptions { TaxParityMode = "CPWD_TaxInclusive" }
+        });
+        var psbLine = Assert.Single(estimateSummary.TopItems, t => t.ItemName.Contains("Point Switch Board"));
+        Assert.Equal(4.0, psbLine.Quantity);
+
+        // 3. Exceeds 800 W (5 x 150 W 5A boards + 2 x 50 W lights = 850 W across 7 points)
+        var psbHeavy = MakePsb("psb-heavy");
+        var heavyItems = new List<CanvasItem> { psbHeavy };
+        var heavyConns = new List<Connector>();
+        for (int i = 1; i <= 5; i++)
+        {
+            var s = Make5A($"heavy-5a-{i}", "150 W");
+            heavyItems.Add(s);
+            heavyConns.Add(new Connector(psbHeavy, $"out{i}", s, "in") { MaterialType = "Wiring", Length = 4 });
+        }
+        for (int i = 1; i <= 2; i++)
+        {
+            var l = MakeLight($"heavy-l-{i}", "Tube Light", "50 W");
+            heavyItems.Add(l);
+            heavyConns.Add(new Connector(psbHeavy, $"out{5 + i}", l, "in") { MaterialType = "Wiring", Length = 4 });
+        }
+
+        var heavySheet = new CanvasSheet
+        {
+            SheetId = "heavy-sheet",
+            CanvasItems = heavyItems,
+            StoredConnectors = heavyConns
+        };
+        var heavyAnalyzer = new NetworkAnalyzer(new List<CanvasSheet> { heavySheet });
+        heavyAnalyzer.AnalyzeNetwork();
+        var heavyFindings = heavyAnalyzer.RunCpwdComplianceAudit();
+        Assert.Contains(heavyFindings, f => f.Contains("[IS 732 Sub-Circuit]") && f.Contains("psb-heavy"));
+
+        // 4. Exceeds 10 points (11 x 9 W bulbs = 99 W <= 800 W, but 11 points > 10)
+        var psbMany = MakePsb("psb-many");
+        var manyItems = new List<CanvasItem> { psbMany };
+        var manyConns = new List<Connector>();
+        for (int i = 1; i <= 11; i++)
+        {
+            var b = MakeLight($"many-b-{i}", "Bulb", "9 W");
+            manyItems.Add(b);
+            manyConns.Add(new Connector(psbMany, $"out{i}", b, "in") { MaterialType = "Wiring", Length = 3 });
+        }
+
+        var manySheet = new CanvasSheet
+        {
+            SheetId = "many-sheet",
+            CanvasItems = manyItems,
+            StoredConnectors = manyConns
+        };
+        var manyAnalyzer = new NetworkAnalyzer(new List<CanvasSheet> { manySheet });
+        manyAnalyzer.AnalyzeNetwork();
+        var manyFindings = manyAnalyzer.RunCpwdComplianceAudit();
+        Assert.Contains(manyFindings, f => f.Contains("[IS 732 Sub-Circuit]") && f.Contains("psb-many"));
+    }
+
     private sealed class NonSeekableMemoryStream : MemoryStream
     {
         public NonSeekableMemoryStream(byte[] bytes) : base(bytes) { }

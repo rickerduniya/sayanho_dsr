@@ -33,7 +33,12 @@ import {
     calculateLedFixtureGrid,
     calculateAcTonnageForRoom,
     computeConnectionLengthMeters,
-    validateFireAlarmCoverage
+    validateFireAlarmCoverage,
+    buildPlanTagMaps,
+    summarizeRoomGeometry,
+    resolveWallTagPosition,
+    resolveDoorTagPosition,
+    planOpeningsForType
 } from '../PlacementGeometry';
 import { FloorPlan, Room, Wall } from '../../types/layout';
 
@@ -386,5 +391,110 @@ describe('CPWD / IS 3646 / IS 2189 layout engineering helpers (Sprint 3)', () =>
         expect(audit.coveredRooms).toBe(1);
         expect(audit.gaps.length).toBe(1);
         expect(audit.gaps[0].roomId).toBe('room_right');
+    });
+
+    it('builds deterministic W1/D1/R1 tag maps skipping walls under 0.6 m and exposes matching tags in summarizeRoomGeometry', () => {
+        const plan = makePlan();
+        // 20 px at 50 ppm = 0.4 m (< 0.6 m threshold) — should be skipped by buildPlanTagMaps
+        plan.walls.push(wall('w_stub', 0, 0, 20, 0));
+        plan.doors.push({
+            id: 'door_left',
+            position: { x: 100, y: 200 },
+            width: 45,
+            wallId: 'w_bottom_left',
+            rotation: 0,
+            type: 'single'
+        });
+
+        const maps = buildPlanTagMaps(plan);
+        expect(maps.wallIdToTag.has('w_stub')).toBe(false);
+        expect(maps.wallIdToTag.size).toBe(7);
+        expect(maps.tagToWallId.get(maps.wallIdToTag.get('w_left')!)).toBe('w_left');
+        expect(maps.doorIdToTag.get('door_left')).toBe('D1');
+        expect(maps.tagToDoorId.get('D1')).toBe('door_left');
+        expect(maps.roomIdToTag.get('room_left')).toBe('R1');
+        expect(maps.roomIdToTag.get('room_right')).toBe('R2');
+
+        const summary = summarizeRoomGeometry(plan);
+        const leftSummary = summary.find(r => r.roomId === 'room_left')!;
+        expect(leftSummary.tag).toBe('R1');
+
+        const stubSummary = leftSummary.walls.find(w => w.wallId === 'w_stub')!;
+        expect(stubSummary.tag).toBeNull();
+        expect(stubSummary.lengthMeters).toBe(0.4);
+
+        const leftWallSummary = leftSummary.walls.find(w => w.wallId === 'w_left')!;
+        expect(leftWallSummary.tag).toBe(maps.wallIdToTag.get('w_left'));
+        expect(leftWallSummary.lengthMeters).toBe(4);
+
+        const doorSummary = leftSummary.doors.find(d => d.doorId === 'door_left')!;
+        expect(doorSummary.tag).toBe('D1');
+    });
+
+    it('resolves wallTag midpoints and rejects unknown wall tags', () => {
+        const plan = makePlan();
+        const res = resolveWallTagPosition(plan, 'W1', 0.5);
+        expect('error' in res).toBe(false);
+        if (!('error' in res)) {
+            expect(res.wall.id).toBe('w_top_left');
+            expect(res.position).toEqual({ x: 100, y: 0 });
+            expect(res.faceOutsideRoom).toBe(false);
+        }
+
+        const bad = resolveWallTagPosition(plan, 'W99', 0.5);
+        expect('error' in bad).toBe(true);
+    });
+
+    it('resolves doorTag outside_latch with faceOutsideRoom true and offset past the jamb', () => {
+        const plan = makePlan();
+        plan.doors.push({
+            id: 'door_left',
+            position: { x: 100, y: 200 },
+            width: 45,
+            wallId: 'w_bottom_left',
+            rotation: 0,
+            type: 'single'
+        });
+
+        const res = resolveDoorTagPosition(plan, 'D1', 'outside_latch');
+        expect('error' in res).toBe(false);
+        if (!('error' in res)) {
+            expect(res.faceOutsideRoom).toBe(true);
+            expect(res.wall.id).toBe('w_bottom_left');
+            // Offset >= halfDoor (22.5) + min jamb clearance (12) = 34.5 px along w_bottom_left
+            expect(Math.hypot(res.position.x - 100, res.position.y - 200)).toBeGreaterThanOrEqual(34.5);
+            expect(res.position.y).toBe(200);
+        }
+    });
+
+    it('filters openings by 3D-elevation mounting height in planOpeningsForType', () => {
+        const plan = makePlan();
+        plan.doors.push({
+            id: 'd1',
+            position: { x: 200, y: 100 },
+            width: 40,
+            wallId: 'w_partition',
+            rotation: 90,
+            type: 'single'
+        });
+        plan.windows.push({
+            id: 'win1',
+            position: { x: 100, y: 0 },
+            width: 60,
+            height: 20,
+            wallId: 'w_top_left'
+        });
+
+        expect(planOpeningsForType(plan, 'ac_point')).toEqual([]);
+        expect(planOpeningsForType(plan, 'tube_light')).toEqual([]);
+
+        const lowSocketOpenings = planOpeningsForType(plan, 'avg_5a_switch_board');
+        expect(lowSocketOpenings.length).toBe(1);
+        expect(lowSocketOpenings[0].kind).toBe('door');
+        expect(lowSocketOpenings[0].id).toBe('d1');
+
+        const switchboardOpenings = planOpeningsForType(plan, 'point_switch_board');
+        expect(switchboardOpenings.length).toBe(2);
+        expect(switchboardOpenings.map(o => o.kind).sort()).toEqual(['door', 'window']);
     });
 });

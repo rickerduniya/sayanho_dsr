@@ -1120,6 +1120,30 @@ export function planOpenings(plan: FloorPlan): WallOpening[] {
     ];
 }
 
+const DOOR_AND_WINDOW_BLOCKED_TYPES = new Set([
+    'point_switch_board', 'spn_db', 'htpn_db', 'vtpn_db',
+    'main_switch', 'changeover_switch', 'mccb_enclosure', 'rccb', 'air_circulator'
+]);
+
+const DOOR_ONLY_BLOCKED_TYPES = new Set([
+    'avg_5a_switch_board', 'power_socket_16a', 'industrial_socket_32a'
+]);
+
+/**
+ * Returns only the openings that physically block `type` in 3D elevation.
+ * High fittings (> 2.1 m) return []; low sockets (< 0.9 m) return doors only;
+ * mid-height switchboards/DBs (1.2-1.35 m) return both doors and windows.
+ */
+export function planOpeningsForType(plan: FloorPlan, type: string): WallOpening[] {
+    if (DOOR_AND_WINDOW_BLOCKED_TYPES.has(type)) {
+        return planOpenings(plan);
+    }
+    if (DOOR_ONLY_BLOCKED_TYPES.has(type)) {
+        return planOpenings(plan).filter(o => o.kind === 'door');
+    }
+    return [];
+}
+
 export interface OpeningClearance {
     /** True when the fitting overlaps no door/window span on this wall. */
     clear: boolean;
@@ -1366,6 +1390,7 @@ export function getExternalWallMountCandidates(
 
 export interface RoomGeometrySummary {
     roomId: string;
+    tag?: string | null;
     name: string;
     type: string;
     areaSqm: number;
@@ -1381,8 +1406,8 @@ export interface RoomGeometrySummary {
      * clear of walls/doors/windows).
      */
     polygon: Point[];
-    walls: Array<{ wallId: string; side: string; length: number; midpoint: Point; isExternal: boolean }>;
-    doors: Array<{ doorId: string; position: Point; besideDoor: Point }>;
+    walls: Array<{ wallId: string; tag?: string | null; side: string; length: number; lengthMeters?: number; midpoint: Point; isExternal: boolean }>;
+    doors: Array<{ doorId: string; tag?: string | null; position: Point; besideDoor: Point }>;
     windowCount: number;
     /** Positions of this room's windows (plan pixels) — keep-out for fans. */
     windows: Point[];
@@ -1452,8 +1477,181 @@ export function buildCpwdRoomsFromFloorPlans(
     });
 }
 
+export interface PlanTagMaps {
+    wallIdToTag: Map<string, string>;
+    tagToWallId: Map<string, string>;
+    doorIdToTag: Map<string, string>;
+    tagToDoorId: Map<string, string>;
+    roomIdToTag: Map<string, string>;
+    tagToRoomId: Map<string, string>;
+}
+
+/**
+ * Deterministic visual-to-CAD tag maps shared by planImages.ts,
+ * summarizeRoomGeometry(), and Step 3's placeComponent(wallTag / doorTag).
+ * Skips tiny wall stubs (< 0.6 m) so small rooms stay legible.
+ */
+export function buildPlanTagMaps(plan: FloorPlan): PlanTagMaps {
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const minWallPx = 0.6 * ppm;
+
+    const bucketSort = (a: Point, b: Point) => {
+        const ay = Math.round(a.y / 10);
+        const by = Math.round(b.y / 10);
+        return ay !== by ? ay - by : a.x - b.x;
+    };
+
+    const wallIdToTag = new Map<string, string>();
+    const tagToWallId = new Map<string, string>();
+    const qualifyingWalls = plan.walls
+        .filter(w => Math.hypot(w.endPoint.x - w.startPoint.x, w.endPoint.y - w.startPoint.y) >= minWallPx)
+        .map(w => ({
+            id: w.id,
+            mid: { x: (w.startPoint.x + w.endPoint.x) / 2, y: (w.startPoint.y + w.endPoint.y) / 2 }
+        }))
+        .sort((a, b) => bucketSort(a.mid, b.mid));
+
+    qualifyingWalls.forEach((w, idx) => {
+        const tag = `W${idx + 1}`;
+        wallIdToTag.set(w.id, tag);
+        tagToWallId.set(tag, w.id);
+    });
+
+    const doorIdToTag = new Map<string, string>();
+    const tagToDoorId = new Map<string, string>();
+    [...plan.doors]
+        .sort((a, b) => bucketSort(a.position, b.position))
+        .forEach((d, idx) => {
+            const tag = `D${idx + 1}`;
+            doorIdToTag.set(d.id, tag);
+            tagToDoorId.set(tag, d.id);
+        });
+
+    const roomIdToTag = new Map<string, string>();
+    const tagToRoomId = new Map<string, string>();
+    plan.rooms
+        .map(r => ({ id: r.id, center: getRoomInteriorPoint(r) }))
+        .sort((a, b) => bucketSort(a.center, b.center))
+        .forEach((r, idx) => {
+            const tag = `R${idx + 1}`;
+            roomIdToTag.set(r.id, tag);
+            tagToRoomId.set(tag, r.id);
+        });
+
+    return { wallIdToTag, tagToWallId, doorIdToTag, tagToDoorId, roomIdToTag, tagToRoomId };
+}
+
+export type DoorSideChoice =
+    | 'inside_latch'
+    | 'outside_latch'
+    | 'inside_hinge'
+    | 'outside_hinge';
+
+export interface ResolvedTagPlacement {
+    position: Point;
+    wall: Wall;
+    /** True when the fitting should seat on the exterior/corridor face of the wall (away from `room`). */
+    faceOutsideRoom: boolean;
+}
+
+/**
+ * Resolve a visually chosen wall tag (e.g. "W3") + fractional offset (0.0..1.0)
+ * into an exact point on that wall (clamped away from corners).
+ */
+export function resolveWallTagPosition(
+    plan: FloorPlan,
+    wallTag: string,
+    offsetRatio = 0.5,
+    room?: Room
+): ResolvedTagPlacement | { error: string } {
+    const { tagToWallId } = buildPlanTagMaps(plan);
+    const normalized = wallTag.trim().toUpperCase();
+    const wallId = tagToWallId.get(normalized);
+    if (!wallId) {
+        return { error: `Unknown wallTag "${wallTag}". Check the W1..Wn labels on the Tagged Working Plan or layout_get_plan_geometry.` };
+    }
+    const wall = plan.walls.find(w => w.id === wallId);
+    if (!wall) return { error: `Wall "${wallId}" for tag "${wallTag}" not found.` };
+
+    // If a room is specified and borders only part of this long wall, interpolate along that bordering segment.
+    let segStart = wall.startPoint;
+    let segEnd = wall.endPoint;
+    if (room) {
+        const seg = getRoomWallSegments(room, [wall])[0];
+        if (seg) {
+            segStart = seg.start;
+            segEnd = seg.end;
+        }
+    }
+
+    const t = Math.max(0.12, Math.min(0.88, Number.isFinite(offsetRatio) ? offsetRatio : 0.5));
+    const position: Point = {
+        x: segStart.x + (segEnd.x - segStart.x) * t,
+        y: segStart.y + (segEnd.y - segStart.y) * t
+    };
+    return { position, wall, faceOutsideRoom: false };
+}
+
+/**
+ * Resolve a visually chosen door tag (e.g. "D2") + doorSide into an exact
+ * wall-mounted switchboard / call-bell point (~150 mm clear of the door jamb).
+ */
+export function resolveDoorTagPosition(
+    plan: FloorPlan,
+    doorTag: string,
+    doorSide: DoorSideChoice = 'inside_latch',
+    _room?: Room
+): ResolvedTagPlacement | { error: string } {
+    const { tagToDoorId } = buildPlanTagMaps(plan);
+    const normalized = doorTag.trim().toUpperCase();
+    const doorId = tagToDoorId.get(normalized);
+    if (!doorId) {
+        return { error: `Unknown doorTag "${doorTag}". Check the D1..Dn labels on the Tagged Working Plan or layout_get_plan_geometry.` };
+    }
+    const door = plan.doors.find(d => d.id === doorId);
+    if (!door) return { error: `Door "${doorId}" for tag "${doorTag}" not found.` };
+
+    const hostWall = door.wallId ? plan.walls.find(w => w.id === door.wallId) : undefined;
+    const snap = hostWall
+        ? snapToNearestWall(door.position, [hostWall], Number.POSITIVE_INFINITY)
+        : snapToNearestWall(door.position, plan.walls, 60);
+    const wall = snap ? plan.walls.find(w => w.id === snap.wallId) : undefined;
+    if (!wall || !snap) return { error: `Could not locate host wall for door "${doorTag}".` };
+
+    const dx = wall.endPoint.x - wall.startPoint.x;
+    const dy = wall.endPoint.y - wall.startPoint.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+
+    const ppm = plan.pixelsPerMeter > 0 ? plan.pixelsPerMeter : 50;
+    const halfDoor = (door.width || 0.9 * ppm) / 2;
+    const jambOffset = halfDoor + Math.max(12, 0.15 * ppm); // ~150 mm past door jamb
+
+    // Pick along-wall direction: latch side (+1) vs hinge side (-1); keep inside wall bounds.
+    const sign = doorSide.endsWith('hinge') ? -1 : 1;
+    const base = snap.position;
+    let candidate: Point = {
+        x: base.x + ux * jambOffset * sign,
+        y: base.y + uy * jambOffset * sign
+    };
+
+    // If that side runs past the wall end, flip to the opposite jamb.
+    const proj = (candidate.x - wall.startPoint.x) * ux + (candidate.y - wall.startPoint.y) * uy;
+    if (proj < 8 || proj > len - 8) {
+        candidate = {
+            x: base.x - ux * jambOffset * sign,
+            y: base.y - uy * jambOffset * sign
+        };
+    }
+
+    const faceOutsideRoom = doorSide.startsWith('outside_');
+    return { position: candidate, wall, faceOutsideRoom };
+}
+
 export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {
     const ppm = plan.pixelsPerMeter || 50;
+    const tags = buildPlanTagMaps(plan);
 
     return plan.rooms.map(room => {
         const areaSqm = getRoomAreaSqm(room, ppm);
@@ -1466,6 +1664,7 @@ export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {
 
         return {
             roomId: room.id,
+            tag: tags.roomIdToTag.get(room.id) ?? null,
             name: room.name || 'Unnamed',
             type: room.type,
             areaSqm: Number(areaSqm.toFixed(2)),
@@ -1481,13 +1680,16 @@ export function summarizeRoomGeometry(plan: FloorPlan): RoomGeometrySummary[] {
             // whole-plan classification O(rooms × walls) times.
             walls: segments.map(s => ({
                 wallId: s.wallId,
+                tag: tags.wallIdToTag.get(s.wallId) ?? null,
                 side: s.side,
                 length: Math.round(s.length),
+                lengthMeters: Number((s.length / ppm).toFixed(2)),
                 midpoint: { x: Math.round(s.midpoint.x), y: Math.round(s.midpoint.y) },
                 isExternal: isWallSegmentExternal(s, room, plan)
             })),
             doors: doors.map(d => ({
                 doorId: d.doorId,
+                tag: tags.doorIdToTag.get(d.doorId) ?? null,
                 position: { x: Math.round(d.position.x), y: Math.round(d.position.y) },
                 besideDoor: { x: Math.round(d.besideDoor.x), y: Math.round(d.besideDoor.y) }
             })),

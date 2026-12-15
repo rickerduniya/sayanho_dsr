@@ -31,7 +31,8 @@ import {
     LayoutComponentType,
     RoomType,
     ROOM_TYPES,
-    Point
+    Point,
+    Wall
 } from '../types/layout';
 import {
     LAYOUT_COMPONENT_DEFINITIONS,
@@ -40,6 +41,7 @@ import {
 import { LAYOUT_TO_SLD_MAP } from '../utils/ComponentMapping';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
 import { applyAutoArrange } from '../utils/AutoArrange';
+import { isPointInRoom } from '../utils/LayoutDrawingTools';
 import {
     summarizeRoomGeometry,
     distributeCeilingPoints,
@@ -53,7 +55,7 @@ import {
     orientComponentOnWall,
     needsWallSeating,
     checkWallSeating,
-    planOpenings,
+    planOpeningsForType,
     checkOpeningClearance,
     slideClearOfOpenings,
     needsOpeningClearance,
@@ -66,7 +68,10 @@ import {
     calculateLedFixtureGrid,
     calculateAcTonnageForRoom,
     validateFireAlarmCoverage,
-    buildCpwdRoomsFromFloorPlans
+    buildCpwdRoomsFromFloorPlans,
+    resolveWallTagPosition,
+    resolveDoorTagPosition,
+    DoorSideChoice
 } from '../utils/PlacementGeometry';
 import { api } from './api';
 
@@ -130,6 +135,14 @@ export interface PlaceComponentArgs {
     x?: number;
     y?: number;
     roomId?: string;
+    /** Exact wall tag from the Tagged Working Plan (e.g., "W3"). */
+    wallTag?: string;
+    /** Fractional position along wallTag (0.0 to 1.0, default 0.5). */
+    offsetRatio?: number;
+    /** Exact door tag from the Tagged Working Plan (e.g., "D2"). */
+    doorTag?: string;
+    /** Switchboard / call-bell placement side relative to doorTag. */
+    doorSide?: DoorSideChoice;
     /**
      * 'center' | 'wall' | 'external_wall' | 'beside_door' — resolved against the
      * room when x/y are omitted. 'external_wall' restricts to boundary walls and
@@ -524,7 +537,10 @@ export class LayoutAgentTools {
         // drain and vent all have to reach outdoors. Override the anchor so the
         // external-wall candidate logic is used below.
         const requiresExternalWall = args.type === 'ac_point' || args.type === 'exhaust_fan';
-        const hasExplicitPosition = typeof args.x === 'number' && typeof args.y === 'number';
+        const hasExplicitPosition =
+            (typeof args.x === 'number' && typeof args.y === 'number')
+            || Boolean(args.wallTag)
+            || Boolean(args.doorTag);
         if (requiresExternalWall && !hasExplicitPosition) {
             args.anchor = 'external_wall';   // boundary walls only
             args.snapToWall = true;
@@ -537,9 +553,22 @@ export class LayoutAgentTools {
         }
 
         let position: Point | null = null;
-        let room = args.roomId ? plan.rooms.find(r => r.id === args.roomId || r.id.startsWith(args.roomId!)) : undefined;
+        let pinnedWall: Wall | undefined;
+        let faceOutsideRoom = false;
+        const room = args.roomId ? plan.rooms.find(r => r.id === args.roomId || r.id.startsWith(args.roomId!)) : undefined;
 
-        if (typeof args.x === 'number' && typeof args.y === 'number') {
+        if (args.wallTag) {
+            const res = resolveWallTagPosition(plan, args.wallTag, args.offsetRatio ?? 0.5, room);
+            if (isError(res)) return res;
+            position = res.position;
+            pinnedWall = res.wall;
+        } else if (args.doorTag) {
+            const res = resolveDoorTagPosition(plan, args.doorTag, args.doorSide ?? 'inside_latch', room);
+            if (isError(res)) return res;
+            position = res.position;
+            pinnedWall = res.wall;
+            faceOutsideRoom = res.faceOutsideRoom;
+        } else if (typeof args.x === 'number' && typeof args.y === 'number') {
             position = { x: args.x, y: args.y };
         } else if (room) {
             const anchor = args.anchor || (def.placementType === 'wall' ? 'wall' : 'center');
@@ -580,16 +609,24 @@ export class LayoutAgentTools {
             ? Math.max(28, getCeilingFanRadiusPx(ppm) * 2)
             : Math.max(20, Math.min(40, getScaledComponentSize(args.type, ppm).width));
         const edgeClearance = isCeilingFan ? getCeilingFanClearancePx(ppm) : 0;
-        position = findFreePosition(position, plan.components, minGap, room, edgeClearance);
+        position = findFreePosition(
+            position,
+            plan.components,
+            minGap,
+            pinnedWall ? undefined : room,
+            edgeClearance
+        );
 
         let rotation = args.rotation ?? 0;
         let rotationNote: string | undefined;
         const shouldSnap = args.snapToWall ?? (def.placementType === 'wall');
         if (shouldSnap) {
             const preSnap = { ...position };
-            const snap = snapToNearestWall(position, plan.walls, 60);
+            const snap = pinnedWall
+                ? snapToNearestWall(position, [pinnedWall], Number.POSITIVE_INFINITY)
+                : snapToNearestWall(position, plan.walls, 60);
             if (snap) {
-                const wall = plan.walls.find(w => w.id === snap.wallId);
+                const wall = pinnedWall ?? plan.walls.find(w => w.id === snap.wallId);
                 // Room-side fittings seat off the wall face toward the served
                 // room (lights/boards face it; AC/geyser sink into it upright)
                 // instead of straddling inside the wall body. Seating owns the
@@ -600,9 +637,16 @@ export class LayoutAgentTools {
                 if (wall && needsWallSeating(args.type)) {
                     const interiorRoom = room ?? findRoomForPoint(preSnap, plan.rooms)?.room
                         ?? findRoomForPoint(snap.position, plan.rooms)?.room;
+                    let roomInterior = interiorRoom ? getRoomInteriorPoint(interiorRoom) : null;
+                    if (faceOutsideRoom && roomInterior) {
+                        roomInterior = {
+                            x: 2 * snap.position.x - roomInterior.x,
+                            y: 2 * snap.position.y - roomInterior.y
+                        };
+                    }
                     const oriented = orientComponentOnWall(args.type, snap.position, wall, {
-                        roomInterior: interiorRoom ? getRoomInteriorPoint(interiorRoom) : null,
-                        approach: { x: preSnap.x - snap.position.x, y: preSnap.y - snap.position.y },
+                        roomInterior,
+                        approach: faceOutsideRoom ? null : { x: preSnap.x - snap.position.x, y: preSnap.y - snap.position.y },
                         pixelsPerMeter: plan.pixelsPerMeter || 50
                     });
                     position = oriented.position;
@@ -622,7 +666,7 @@ export class LayoutAgentTools {
                 // seating offset or rotation.
                 if (wall && needsOpeningClearance(args.type)) {
                     const size = getScaledComponentSize(args.type, plan.pixelsPerMeter || 50);
-                    position = slideClearOfOpenings(position, wall, planOpenings(plan), size.width / 2);
+                    position = slideClearOfOpenings(position, wall, planOpeningsForType(plan, args.type), size.width / 2);
                 }
             }
         }
@@ -636,7 +680,7 @@ export class LayoutAgentTools {
         // switch boards, AC points and lights all came back roomId: null, which
         // drops them from per-room load totals and makes layout_validate report
         // them as floating outside the building.
-        const roomMatch = room
+        const roomMatch = (room && !faceOutsideRoom)
             ? { room, containment: 'inside' as const }
             : findRoomForPoint(position, plan.rooms);
         const resolvedRoom = roomMatch?.room;
@@ -803,7 +847,7 @@ export class LayoutAgentTools {
                     }
                     if (needsOpeningClearance(existing.type)) {
                         const size = getScaledComponentSize(existing.type, plan.pixelsPerMeter || 50);
-                        next = slideClearOfOpenings(next, wall, planOpenings(plan), size.width / 2);
+                        next = slideClearOfOpenings(next, wall, planOpeningsForType(plan, existing.type), size.width / 2);
                     }
                 }
             }
@@ -1432,7 +1476,7 @@ export class LayoutAgentTools {
         // Which SLD items are fed by something?
         const fedSldIds = new Set(connectors.map(c => c.targetItem?.uniqueID).filter(Boolean) as string[]);
 
-        const issues: Array<{ severity: 'error' | 'warning'; message: string; componentId?: string; sldItemId?: string }> = [];
+        const issues: Array<{ severity: 'error' | 'warning'; code?: string; message: string; componentId?: string; sldItemId?: string }> = [];
 
         const loadCategories = new Set(['lighting', 'fans', 'appliances', 'others']);
 
@@ -1470,7 +1514,7 @@ export class LayoutAgentTools {
                     const hostWall = plan.walls.find(w => w.id === seat.wallId);
                     if (hostWall) {
                         const size = getScaledComponentSize(comp.type, plan.pixelsPerMeter || 50);
-                        const oc = checkOpeningClearance(comp.position, hostWall, planOpenings(plan), size.width / 2);
+                        const oc = checkOpeningClearance(comp.position, hostWall, planOpeningsForType(plan, comp.type), size.width / 2);
                         if (!oc.clear) {
                             issues.push({
                                 severity: 'error',
@@ -1521,6 +1565,76 @@ export class LayoutAgentTools {
                     message: `${label} is not fed by anything in the SLD. Connect it to a Point Switch Board output.`,
                     componentId: comp.id
                 });
+            }
+        }
+
+        const ppm = plan.pixelsPerMeter || 50;
+        const compLabel = (c: LayoutComponent) => c.properties?.name || LAYOUT_COMPONENT_DEFINITIONS[c.type]?.name || c.type;
+
+        // 1. Wet-room safety checks (IS 732)
+        for (const comp of plan.components) {
+            const compRoom = plan.rooms.find(r => r.id === comp.roomId);
+            if (!compRoom) continue;
+            const isWet = compRoom.type === 'bathroom' || compRoom.type === 'toilet';
+            if (!isWet) continue;
+
+            if (comp.type === 'point_switch_board' && isPointInRoom(comp.position, compRoom)) {
+                issues.push({
+                    severity: 'error',
+                    code: 'wet_room_switchboard_inside',
+                    componentId: comp.id,
+                    message: `${compLabel(comp)} is inside wet room "${compRoom.name}". Move it OUTSIDE beside the door latch (doorSide: "outside_latch").`
+                });
+            }
+            if (comp.type === 'avg_5a_switch_board' || comp.type === 'power_socket_16a') {
+                issues.push({
+                    severity: 'error',
+                    code: 'wet_room_socket_prohibited',
+                    componentId: comp.id,
+                    message: `${compLabel(comp)} is prohibited inside wet room "${compRoom.name}" (IS 732). Remove it unless explicitly requested.`
+                });
+            }
+        }
+
+        // 2. Fixture-to-fixture crowding checks within the same room
+        const byRoom = new Map<string, LayoutComponent[]>();
+        for (const c of plan.components) {
+            if (!c.roomId) continue;
+            const list = byRoom.get(c.roomId) ?? [];
+            list.push(c);
+            byRoom.set(c.roomId, list);
+        }
+        for (const [, comps] of byRoom) {
+            const acs = comps.filter(c => c.type === 'ac_point' || c.type === 'split_ac');
+            const tubes = comps.filter(c => c.type === 'tube_light');
+            for (const ac of acs) {
+                for (const tl of tubes) {
+                    const distM = Math.hypot(ac.position.x - tl.position.x, ac.position.y - tl.position.y) / ppm;
+                    if (distM < 0.5) {
+                        issues.push({
+                            severity: 'warning',
+                            code: 'ac_light_crowding',
+                            componentId: tl.id,
+                            message: `${compLabel(tl)} is only ${distM.toFixed(2)} m from ${compLabel(ac)} (keep >= 0.6 m clear).`
+                        });
+                    }
+                }
+            }
+
+            const geysers = comps.filter(c => c.type === 'geyser_point');
+            const exhausts = comps.filter(c => c.type === 'exhaust_fan');
+            for (const g of geysers) {
+                for (const ex of exhausts) {
+                    const distM = Math.hypot(g.position.x - ex.position.x, g.position.y - ex.position.y) / ppm;
+                    if (distM < 0.6) {
+                        issues.push({
+                            severity: 'warning',
+                            code: 'geyser_exhaust_crowding',
+                            componentId: g.id,
+                            message: `${compLabel(g)} is only ${distM.toFixed(2)} m from ${compLabel(ex)} (separate wall segments, >= 0.6 m).`
+                        });
+                    }
+                }
             }
         }
 
@@ -1626,7 +1740,7 @@ export class LayoutAgentTools {
             blocked_opening: 'switch board(s) or distribution board(s) sit over a door/window opening instead of on clear wall beside it. Move them all in one layout_update_components call (omit rotation; clearance is automatic) or delete and re-place with purpose "beside_door" / "wall".'
         };
 
-        const collapsed: Array<{ severity: 'error' | 'warning'; message: string; componentIds?: string[] }> = [];
+        const collapsed: Array<{ severity: 'error' | 'warning'; code?: string; message: string; componentId?: string; componentIds?: string[] }> = [];
         for (const [key, bucket] of grouped) {
             collapsed.push({
                 severity: bucket.severity,
@@ -1635,7 +1749,12 @@ export class LayoutAgentTools {
             });
         }
         for (const issue of ungrouped) {
-            collapsed.push({ severity: issue.severity, message: issue.message });
+            collapsed.push({
+                severity: issue.severity,
+                ...(issue.code ? { code: issue.code } : {}),
+                message: issue.message,
+                ...(issue.componentId ? { componentId: issue.componentId } : {})
+            });
         }
 
         const errorCount = issues.filter(i => i.severity === 'error').length;

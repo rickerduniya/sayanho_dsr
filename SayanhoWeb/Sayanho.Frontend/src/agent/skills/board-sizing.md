@@ -19,9 +19,10 @@ no SPN DB ← SPN DB, no HTPN ← HTPN, no VTPN ← VTPN.
 Source
   └── VTPN            (only when more than one HTPN is needed)
         └── HTPN      (feeds SPN DBs + every dedicated appliance circuit)
-              ├── SPN DB          (feeds Point Switch Boards + 5A boards)
-              │     ├── Point Switch Board ──> lights, fans, call bell
-              │     └── Avg. 5A Switch Board
+              ├── SPN DB          (feeds Point Switch Boards + dedicated 5A boards)
+              │     ├── Point Switch Board ──> lights, fans, call bell (+ optional 5A fallback <= 9 pts / 800 W)
+              │     └── Avg. 5A Switch Board (dedicated SPN way, preferred)
+              ├── 16A Power Socket Circuits (max 2 × 16A / 3000 W per circuit)
               ├── AC Point        (dedicated)
               └── Geyser Point    (dedicated)
 ```
@@ -36,7 +37,11 @@ outgoing ways. Valid values from the database:
 Ways needed on the SPN side:
 
 ```
-spnWaysNeeded = (number of Point Switch Boards) + (number of Avg. 5A Switch Boards)
+spnWaysNeeded = (number of Point Switch Boards)
+              + (number of Avg. 5A Switch Boards fed directly from SPN DB)
+# Note: Exclude any Avg. 5A Switch Board intentionally tapped off a Point Switch
+# Board's internal bars (when no spare SPN way or nearby SPN DB exists) — those
+# share their host Point Switch Board's SPN DB way.
 ```
 
 Add **20–25 % spare capacity**, then round **up** to the next valid Way value.
@@ -81,6 +86,7 @@ Ways needed:
 htpnWaysNeeded = (number of SPN DBs)
                + (number of AC Points)
                + (number of Geyser Points)
+               + ceil((number of 16A Power Sockets) / 2)
 ```
 
 Divide across three phases and round up:
