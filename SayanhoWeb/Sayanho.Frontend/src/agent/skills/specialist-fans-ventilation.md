@@ -75,7 +75,7 @@ Use the exact component type key for each application—never use a generic plac
 3. Place 1 fan at the center of each habitable zone (or symmetrically at `1/4` and `3/4` along the long axis), maintaining **`>= 2.4 m` center-to-center spacing** so two 1200 mm sweeps never collide.
 
 ### D. Exhaust Fan Placement (Airflow Physics — Kitchen & Bathroom)
-1. **Hard Gate**: MUST be on a visually confirmed **external boundary wall** — read its `W#` pill from the Tagged Working Plan and pass `wallTag: "W#"` + `offsetRatio` (e.g., `0.25`–`0.75`, clear of any geyser). Never put on an internal wall shared with a bedroom or living room.
+1. **Hard Gate & Separate Batch**: MUST be on a visually confirmed **external boundary wall** — read its `W#` pill from the Tagged Working Plan and pass `wallTag: "W#"` + `offsetRatio` (e.g., `0.25`–`0.75`, clear of any geyser). Place ceiling fans (`x`/`y`) in one `layout_place_components` batch and external-wall `exhaust_fan` units (`wallTag` + `offsetRatio`) in a separate batch — never mix both modes in the same `components` array or put an exhaust on an internal wall shared with a bedroom or living room.
 2. **No-Short-Circuit Rule**: Look at the entry door. Fresh make-up air enters from the door/undercut. Place the `exhaust_fan` on the external wall **farthest from the entry door** (near the WC/shower in bathrooms; near the gas hob/window in kitchens) so fresh air sweeps across the entire room before exhausting.
 3. **Clearance**:
    - Bathroom: keep **>= 0.6 m** away from the planned `geyser_point` wall segment and away from the mirror `bulb`.

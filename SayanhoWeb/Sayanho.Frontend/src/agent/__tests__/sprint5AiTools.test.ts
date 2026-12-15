@@ -240,6 +240,12 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
                 labelunit: 'Bad Fan'
             } as any,
             {
+                type: 'exhaust_fan',
+                wallTag: 'W1',
+                offsetRatio: 0.25,
+                roomId_hp: 'conf_1'
+            } as any,
+            {
                 type: 'split_ac',
                 roomId: 'conf_1',
                 x: 200,
@@ -249,8 +255,15 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         ]);
         expect(batch.success).toBe(false);
         expect(batch.placedCount).toBe(1);
-        expect(batch.failedCount).toBe(1);
+        expect(batch.failedCount).toBe(2);
+        expect(batch.failed[0].index).toBe(0);
+        expect(batch.failed[0].item).toBeUndefined();
         expect(batch.failed[0].error).toContain('Unknown key(s)');
+        expect(batch.failed[0].error).toContain('type, roomId, x, y, label');
+        expect(batch.failed[1].index).toBe(1);
+        expect(batch.failed[1].item).toBeUndefined();
+        expect(batch.failed[1].error).toContain('Unknown key(s): roomId_hp');
+        expect(batch.failed[1].error).toContain('type, roomId, wallTag, offsetRatio, label');
 
         const placedComp = useLayoutStore.getState().floorPlans[0].components.find(c => c.id === batch.placed[0].id);
         expect(placedComp?.properties?.recommendedTR).toBe('1.5');

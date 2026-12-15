@@ -176,6 +176,27 @@ export const ALLOWED_PLACE_KEYS: ReadonlySet<string> = new Set([
     'label', 'wattage', 'tonnage', 'recommendedTR', 'properties', 'planId'
 ]);
 
+const getModePlaceKeysHint = (args: Record<string, any>): string => {
+    const isAc = args.type === 'ac_point' || args.type === 'split_ac' || args.type === 'window_ac' || args.type === 'cassette_ac';
+    if (typeof args.wallTag === 'string' || args.offsetRatio !== undefined) {
+        return isAc
+            ? 'type, roomId, wallTag, offsetRatio, label, recommendedTR'
+            : 'type, roomId, wallTag, offsetRatio, label';
+    }
+    if (typeof args.doorTag === 'string' || args.doorSide !== undefined) {
+        return 'type, roomId, doorTag, doorSide, label';
+    }
+    if (typeof args.x === 'number' || typeof args.y === 'number') {
+        return isAc
+            ? 'type, roomId, x, y, label, recommendedTR'
+            : 'type, roomId, x, y, label';
+    }
+    if (typeof args.type === 'string' && isValidComponentType(args.type) && LAYOUT_COMPONENT_DEFINITIONS[args.type]?.placementType === 'ceiling') {
+        return 'type, roomId, x, y, label';
+    }
+    return 'type, roomId, wallTag, offsetRatio, doorTag, doorSide, x, y, label';
+};
+
 export class LayoutAgentTools {
 
     // =======================================================================
@@ -523,7 +544,7 @@ export class LayoutAgentTools {
         const unknownKeys = Object.keys(args).filter(k => !ALLOWED_PLACE_KEYS.has(k) && (args as any)[k] !== undefined);
         if (unknownKeys.length > 0) {
             return {
-                error: `Unknown key(s): ${unknownKeys.join(', ')}. Use only: ${[...ALLOWED_PLACE_KEYS].join(', ')}.`
+                error: `Unknown key(s): ${unknownKeys.join(', ')}. Use only: ${getModePlaceKeysHint(args)}.`
             };
         }
 
@@ -803,14 +824,19 @@ export class LayoutAgentTools {
         const placed: any[] = [];
         const failed: any[] = [];
 
-        for (const spec of components) {
+        for (let index = 0; index < components.length; index++) {
+            const spec = components[index];
             if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
-                failed.push({ item: spec, error: 'Each component spec must be an object.' });
+                failed.push({ index, error: 'Each component spec must be an object.' });
                 continue;
             }
             const result = this.placeComponent({ ...spec, planId: spec.planId ?? planId ?? plan.id });
             if (isError(result)) {
-                failed.push({ item: spec, type: spec.type, roomId: spec.roomId, error: result.error });
+                failed.push({
+                    index,
+                    ...(typeof spec.type === 'string' ? { type: spec.type } : {}),
+                    error: result.error
+                });
             } else {
                 placed.push({
                     id: result.id,

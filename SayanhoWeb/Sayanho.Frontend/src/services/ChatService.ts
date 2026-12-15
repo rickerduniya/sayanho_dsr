@@ -14,7 +14,14 @@ import { useLayoutStore } from '../store/useLayoutStore';
 import { useStore } from '../store/useStore';
 import { getSkill, getSkillIndex, listSkillNames } from '../agent/skills';
 import { captureSinglePlanPreview } from '../agent/planImages';
-import { looksUnfinished } from '../agent/turnHeuristics';
+import {
+    looksUnfinished,
+    extractToolErrorSignature,
+    INITIAL_FAILURE_TRACKER,
+    updateFailureTracker,
+    FailureTrackerState,
+    ToolFailureInfo
+} from '../agent/turnHeuristics';
 import { prepareSldBatchOperations } from '../agent/sldOperations';
 import type { AgentHooks } from '../agent/AgentController';
 import { API_URL as BACKEND_API_URL } from '../config/api';
@@ -340,14 +347,19 @@ export class ChatService {
     private imageRequestBudget = Number.POSITIVE_INFINITY;
     private pendingPreviewImage: { caption: string; dataUri: string } | null = null;
     private sldPhaseStarted = false;
-    private lastRunOutcome: 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' = 'completed';
+    private lastRunOutcome: 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' | 'repeated_tool_failure' = 'completed';
+    private lastRunFailureReason: string | null = null;
 
     constructor() {
         this.reset();
     }
 
-    getLastRunOutcome(): 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' {
+    getLastRunOutcome(): 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' | 'repeated_tool_failure' {
         return this.lastRunOutcome;
+    }
+
+    getLastRunFailureReason(): string | null {
+        return this.lastRunFailureReason;
     }
 
     setDiagramCallbacks(callbacks: DiagramCallbacks) {
@@ -369,6 +381,7 @@ export class ChatService {
         this.pendingPreviewImage = null;
         this.sldPhaseStarted = false;
         this.lastRunOutcome = 'completed';
+        this.lastRunFailureReason = null;
         this.staticSystemPrompt = `You are the design agent for Sayanho, an electrical design application with two linked views:
 
 - LAYOUT: an architectural floor plan where physical devices are placed in rooms.
@@ -568,6 +581,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         }
 
         this.lastRunOutcome = 'completed';
+        this.lastRunFailureReason = null;
         const userMessage: ChatMessage = { role: 'user', content: finalContent };
         if (images && images.length > 0) {
             userMessage.images = images;
@@ -653,6 +667,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             let toolCallsExecuted = 0;
             let continuationNudges = 0;
             let exitedOnTurnCap = false;
+            let failureTracker: FailureTrackerState = INITIAL_FAILURE_TRACKER;
 
             while (currentTurn < maxTurns) {
                 currentTurn++;
@@ -734,6 +749,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 };
 
                 // Handle all tool calls
+                const turnFailures: ToolFailureInfo[] = [];
                 for (let idx = 0; idx < toolCalls.length; idx++) {
                     const toolCall = toolCalls[idx];
                     if (toolCallsExecuted >= maxCalls) {
@@ -787,6 +803,11 @@ short; the user watches a live action log, so do not narrate every call.`;
 
                     this.agentHooks?.afterToolCall(toolCall.function.name, result);
 
+                    const errInfo = extractToolErrorSignature(toolCall.function.name, result);
+                    if (errInfo) {
+                        turnFailures.push({ toolName: toolCall.function.name, ...errInfo });
+                    }
+
                     const compacted = this.compactToolResult(toolCall.function.name, result);
                     this.history.push({
                         role: 'tool',
@@ -799,11 +820,39 @@ short; the user watches a live action log, so do not narrate every call.`;
 
                 this.flushPendingPreviewImage();
 
-                if (deferredCallCount > 0) {
+                const failureUpdate = updateFailureTracker(failureTracker, turnFailures);
+                failureTracker = failureUpdate.next;
+
+                if (failureUpdate.action === 'abort') {
+                    const raw = failureUpdate.next.rawError || 'Repeated failure';
+                    const shortErr = raw.length > 180 ? `${raw.slice(0, 179)}…` : raw;
+                    const abortReason = `Stopped: ${failureUpdate.next.toolName} failed ${failureUpdate.next.strikes} consecutive turns with the same error (${shortErr}).`;
+                    this.lastRunOutcome = 'repeated_tool_failure';
+                    this.lastRunFailureReason = abortReason;
+                    const abortMsg = `${abortReason} Everything placed before this failure remains on the canvas and is editable.`;
                     this.history.push({
-                        role: 'user',
-                        content: `[SYSTEM] You requested ${deferredCallCount + MAX_TOOL_CALLS_PER_TURN} tool calls in one turn; only the first ${MAX_TOOL_CALLS_PER_TURN} were executed. Emit at most ${MAX_TOOL_CALLS_PER_TURN} per turn — use a batch tool (layout_place_components, layout_set_rooms_info, apply_sld_operations) where one exists. Continue with the remaining work now.`
+                        role: 'assistant',
+                        content: abortMsg
                     });
+                    this.agentHooks?.onAssistantText(abortMsg);
+                    return [...this.history];
+                }
+
+                const systemNotes: string[] = [];
+                if (deferredCallCount > 0) {
+                    systemNotes.push(`[SYSTEM] You requested ${deferredCallCount + MAX_TOOL_CALLS_PER_TURN} tool calls in one turn; only the first ${MAX_TOOL_CALLS_PER_TURN} were executed. Emit at most ${MAX_TOOL_CALLS_PER_TURN} per turn — use a batch tool (layout_place_components, layout_set_rooms_info, apply_sld_operations) where one exists. Continue with the remaining work now.`);
+                }
+                if (failureUpdate.action === 'nudge' && failureUpdate.message) {
+                    systemNotes.push(failureUpdate.message);
+                }
+                if (systemNotes.length > 0) {
+                    const combined = systemNotes.join('\n\n');
+                    const lastMsg = this.history[this.history.length - 1];
+                    if (lastMsg && lastMsg.role === 'user') {
+                        lastMsg.content = lastMsg.content ? `${lastMsg.content}\n\n${combined}` : combined;
+                    } else {
+                        this.history.push({ role: 'user', content: combined });
+                    }
                 }
 
                 if (currentTurn >= maxTurns) {
@@ -3370,7 +3419,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 properties: placeComponentProperties,
                 required: ["type"]
             }),
-            f("layout_place_components", "Place many components in one call. Strongly preferred over repeated single placements — use one call per room.", {
+            f("layout_place_components", "Place many components in one call. Keep every item in a single batch to ONE placement mode — do not mix x/y ceiling items with wallTag wall items or doorTag door items in the same components array; send separate batches per mode.", {
                 type: "object",
                 properties: {
                     components: {
@@ -3540,10 +3589,34 @@ short; the user watches a live action log, so do not narrate every call.`;
     }
 
     private getOpenAiTools() {
-        return this.getGeminiTools().map(tool => ({
-            type: 'function' as const,
-            function: tool
-        }));
+        return this.getGeminiTools().map(tool => {
+            let parameters = tool.parameters;
+            if (tool.name === 'layout_place_component' && parameters && typeof parameters === 'object') {
+                parameters = { ...parameters, additionalProperties: false };
+            } else if (
+                tool.name === 'layout_place_components'
+                && parameters?.properties?.components?.items
+                && typeof parameters.properties.components.items === 'object'
+            ) {
+                parameters = {
+                    ...parameters,
+                    properties: {
+                        ...parameters.properties,
+                        components: {
+                            ...parameters.properties.components,
+                            items: {
+                                ...parameters.properties.components.items,
+                                additionalProperties: false
+                            }
+                        }
+                    }
+                };
+            }
+            return {
+                type: 'function' as const,
+                function: { ...tool, parameters }
+            };
+        });
     }
 
 

@@ -69,14 +69,14 @@ Electrical layout making is your **top-priority job**. On every room, inspect th
 
 Work strictly in layer order. Load each layer's specialist skill via `load_skill` right before placing that layer, pass its Self-Check Gate, and batch aggressively (`layout_suggest_positions_batch` + `layout_place_components`).
 
-> **Vision-First Tag Placement (Default after `layout_set_rooms_info`)**: The Tagged Working Plan stamps deterministic `W1..Wn` wall tags and `D1..Dn` door tags onto the floor plan image. **Prefer direct tag placement** over coordinate guessing:
+> **Vision-First Tag Placement (Default after `layout_set_rooms_info`)**: The Tagged Working Plan stamps deterministic `W1..Wn` wall tags and `D1..Dn` door tags onto the floor plan image. **Prefer direct tag placement** over coordinate guessing, and **keep each `layout_place_components` batch to ONE placement mode** (never mix `x`/`y`, `wallTag`, and `doorTag` objects in the same `components` array):
 > - **Wall-mounted fittings** (lights, sockets, ACs, exhausts, geysers, DBs): pass `wallTag: "W#"` + `offsetRatio: 0.0–1.0` (e.g. `0.5` for center, `0.25`/`0.75` for balanced pairs) along with `roomId`.
 > - **Door-adjacent fittings** (switchboards, call bells): pass `doorTag: "D#"` + `doorSide: "inside_latch" | "outside_latch" | "inside_hinge" | "outside_hinge"`.
-> - **Ceiling fittings** (fans, commercial LED panels): use `layout_suggest_positions_batch` (`purpose: "ceiling"`) or `layout_suggest_led_grid`.
+> - **Ceiling fittings** (fans, commercial LED panels): use `layout_suggest_positions_batch` (`purpose: "ceiling"`) or `layout_suggest_led_grid` in their own separate batch.
 
 ### Layer 1 — Fans & Ventilation (`load_skill("specialist-fans-ventilation")`)
-- Place ceiling fans (`bldc_ceiling_fan` default) **first** via `purpose: "ceiling"` so 1200 mm fan sweeps define ceiling geometry and strobe-free zones.
-- Place `exhaust_fan` on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio` (farthest from entry door) in bathrooms, toilets, and kitchens.
+- Place ceiling fans (`bldc_ceiling_fan` default) **first** in one `layout_place_components` batch via `purpose: "ceiling"` (`x`/`y`) so 1200 mm fan sweeps define ceiling geometry and strobe-free zones.
+- Place `exhaust_fan` units in a **separate `layout_place_components` batch** on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio` (farthest from entry door) in bathrooms, toilets, and kitchens — never mix ceiling `x`/`y` and `wallTag` items in the same batch.
 
 ### Layer 2 — Lighting (`load_skill("specialist-lighting")`)
 - Score each room's `W#` walls visually on the Tagged Working Plan and place residential wall-mounted `tube_light`, `bulb`, or weatherproof `led_bulkhead` fixtures via `wallTag` + `offsetRatio` (**never on the ceiling**).

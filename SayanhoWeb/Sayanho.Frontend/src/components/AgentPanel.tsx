@@ -333,6 +333,11 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
                         ? 'Reached the safety tool call limit before completing every step. Review the summary and increase Max tool calls in AI Settings if needed.'
                         : 'Reached the safety tool turn limit before completing every step. Review the wrap-up summary and increase Max tool turns in AI Settings if needed.'
                 );
+            } else if (runOutcome === 'repeated_tool_failure') {
+                agentController.finishRun(
+                    'error',
+                    chatService.getLastRunFailureReason() || 'Stopped after repeated identical tool failures.'
+                );
             } else {
                 agentController.finishRun('completed', 'Run finished. Review the drawing and the summary in the chat panel.');
             }

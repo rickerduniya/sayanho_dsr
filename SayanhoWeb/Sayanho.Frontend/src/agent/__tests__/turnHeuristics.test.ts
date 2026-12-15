@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { looksUnfinished } from '../turnHeuristics';
+import {
+    looksUnfinished,
+    extractToolErrorSignature,
+    INITIAL_FAILURE_TRACKER,
+    updateFailureTracker
+} from '../turnHeuristics';
 
 describe('looksUnfinished', () => {
     it('flags a turn that announces work with no tool call', () => {
@@ -43,5 +48,55 @@ describe('looksUnfinished', () => {
         expect(looksUnfinished(
             'The floor plan has no detected rooms, so there is nothing to place. Run Detect Rooms in the Layout toolbar and start me again.'
         )).toBe(false);
+    });
+});
+
+describe('repeated tool failure tracking', () => {
+    it('extracts normalized unknown-key signatures from batch and single tool failures', () => {
+        const partialBatch = extractToolErrorSignature('layout_place_components', {
+            success: false,
+            placedCount: 6,
+            failedCount: 1,
+            failed: [{ index: 6, type: 'exhaust_fan', error: 'Unknown key(s): roomId_hp, x_hp. Use only: type, roomId.' }]
+        });
+        const retryBatch = extractToolErrorSignature('layout_place_components', {
+            success: false,
+            placedCount: 0,
+            failedCount: 1,
+            failed: [{ index: 0, type: 'exhaust_fan', error: 'Unknown key(s): roomId_hp. Use only: type, roomId.' }]
+        });
+        expect(partialBatch?.signature).toBe('layout_place_components::unknown_keys');
+        expect(retryBatch?.signature).toBe(partialBatch?.signature);
+
+        // Clean validation outputs are not tool errors
+        expect(extractToolErrorSignature('layout_validate', { valid: false, errorCount: 2 })).toBeNull();
+    });
+
+    it('nudges on strike 2, resets on success, and aborts on strike 4', () => {
+        const err = { toolName: 'layout_place_components', signature: 'layout_place_components::unknown_keys', rawError: 'Unknown key(s): roomId_hp' };
+
+        const s1 = updateFailureTracker(INITIAL_FAILURE_TRACKER, [err]);
+        expect(s1.action).toBe('none');
+        expect(s1.next.strikes).toBe(1);
+
+        const s2 = updateFailureTracker(s1.next, [err]);
+        expect(s2.action).toBe('nudge');
+        expect(s2.next.strikes).toBe(2);
+        expect(s2.message).toContain('[SYSTEM]');
+        expect(s2.message).toContain('Rewrite the JSON from scratch');
+
+        // A clean turn resets the streak completely
+        const ok = updateFailureTracker(s2.next, []);
+        expect(ok.action).toBe('none');
+        expect(ok.next.strikes).toBe(0);
+
+        // 4 consecutive failing turns trigger abort
+        let state = INITIAL_FAILURE_TRACKER;
+        for (let i = 1; i <= 3; i++) {
+            state = updateFailureTracker(state, [err]).next;
+        }
+        const s4 = updateFailureTracker(state, [err]);
+        expect(s4.action).toBe('abort');
+        expect(s4.next.strikes).toBe(4);
     });
 });
