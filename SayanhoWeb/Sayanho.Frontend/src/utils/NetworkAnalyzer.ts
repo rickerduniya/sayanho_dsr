@@ -702,6 +702,7 @@ export class NetworkAnalyzer {
     private isLoadEquipment(item: CanvasItem): boolean {
         const name = item?.name || '';
         if (!name) return false;
+        if (name === 'Avg. 5A Switch Board') return true;
         if (name === 'Source' || name === 'Portal' || name === 'UPS' ||
             /db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set|earth|cable tray|lightning/i.test(name)) {
             return false;
@@ -727,6 +728,7 @@ export class NetworkAnalyzer {
             else if (/\b(?:TR|Ton(?:s)?)\b/i.test(raw)) val *= 1500;
             if (val > 0) return val;
         }
+        if (item?.name === 'Avg. 5A Switch Board') return 150;
         return null;
     }
 

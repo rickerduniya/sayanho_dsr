@@ -71,6 +71,7 @@ const STATUS_LABEL: Record<AgentSnapshot['status'], string> = {
     stopping: 'Stopping…',
     stopped: 'Stopped',
     completed: 'Finished',
+    max_turns_reached: 'Turn limit reached',
     error: 'Error'
 };
 
@@ -322,8 +323,16 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
             await chatService.sendMessage(message, false, images);
 
             const finalSnapshot = agentController.getSnapshot();
+            const runOutcome = chatService.getLastRunOutcome();
             if (finalSnapshot.status === 'stopping' || finalSnapshot.status === 'stopped') {
                 agentController.finishRun('stopped', 'Handed control back to you. Everything placed so far is editable.');
+            } else if (runOutcome === 'max_turns_reached' || runOutcome === 'max_calls_reached') {
+                agentController.finishRun(
+                    'max_turns_reached',
+                    runOutcome === 'max_calls_reached'
+                        ? 'Reached the safety tool call limit before completing every step. Review the summary and increase Max tool calls in AI Settings if needed.'
+                        : 'Reached the safety tool turn limit before completing every step. Review the wrap-up summary and increase Max tool turns in AI Settings if needed.'
+                );
             } else {
                 agentController.finishRun('completed', 'Run finished. Review the drawing and the summary in the chat panel.');
             }
@@ -340,8 +349,9 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
             : snapshot.status === 'completed' ? 'bg-green-500'
                 : snapshot.status === 'awaiting_review' ? 'bg-amber-500'
                     : snapshot.status === 'paused' ? 'bg-amber-500'
-                        : snapshot.status === 'running' ? 'bg-blue-500'
-                            : 'bg-gray-400';
+                        : snapshot.status === 'max_turns_reached' ? 'bg-amber-500'
+                            : snapshot.status === 'running' ? 'bg-blue-500'
+                                : 'bg-gray-400';
 
     const visibleEvents = showThoughts
         ? snapshot.events

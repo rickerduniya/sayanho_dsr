@@ -51,3 +51,54 @@ export function normalizeSldOperation(op: any): NormalizedOperation | { error: s
 export function isNormalizeError(v: NormalizedOperation | { error: string }): v is { error: string } {
     return 'error' in v;
 }
+
+export type PreparedBatchEntry =
+    | { ok: true; op: NormalizedOperation }
+    | { ok: false; error: { error: string } };
+
+const isIndexDeleteOp = (entry: PreparedBatchEntry): entry is { ok: true; op: NormalizedOperation } =>
+    entry.ok &&
+    entry.op.tool === 'delete_connector' &&
+    entry.op.args?.connectorIndex !== undefined &&
+    !entry.op.args?.sourceItemId &&
+    !entry.op.args?.targetItemId;
+
+/**
+ * Normalize a batch of SLD operations and reorder any contiguous run of
+ * index-based `delete_connector` calls in descending `connectorIndex` order so
+ * deleting earlier indices does not shift subsequent indices in the batch.
+ */
+export function prepareSldBatchOperations(operations: any[]): PreparedBatchEntry[] {
+    const entries: PreparedBatchEntry[] = operations.map(op => {
+        const normalized = normalizeSldOperation(op);
+        return isNormalizeError(normalized)
+            ? { ok: false, error: normalized }
+            : { ok: true, op: normalized };
+    });
+
+    const out: PreparedBatchEntry[] = [];
+    let i = 0;
+    while (i < entries.length) {
+        if (!isIndexDeleteOp(entries[i])) {
+            out.push(entries[i]);
+            i++;
+            continue;
+        }
+        let j = i + 1;
+        while (j < entries.length && isIndexDeleteOp(entries[j])) {
+            j++;
+        }
+        const run = entries.slice(i, j).sort((a, b) => {
+            const ia = Number((a as { ok: true; op: NormalizedOperation }).op.args.connectorIndex);
+            const ib = Number((b as { ok: true; op: NormalizedOperation }).op.args.connectorIndex);
+            if (!Number.isFinite(ia) && !Number.isFinite(ib)) return 0;
+            if (!Number.isFinite(ia)) return 1;
+            if (!Number.isFinite(ib)) return -1;
+            return ib - ia;
+        });
+        out.push(...run);
+        i = j;
+    }
+
+    return out;
+}

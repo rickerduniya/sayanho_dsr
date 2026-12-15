@@ -1,5 +1,22 @@
-import { describe, it, expect } from 'vitest';
-import { normalizeSldOperation, isNormalizeError } from '../sldOperations';
+import { describe, it, expect, vi } from 'vitest';
+
+vi.hoisted(() => {
+    if (typeof (globalThis as any).localStorage === 'undefined') {
+        const mem = new Map<string, string>();
+        (globalThis as any).localStorage = {
+            getItem: (k: string) => mem.get(k) ?? null,
+            setItem: (k: string, v: string) => mem.set(k, v),
+            removeItem: (k: string) => mem.delete(k),
+            clear: () => mem.clear(),
+            key: (i: number) => Array.from(mem.keys())[i] ?? null,
+            length: 0
+        };
+    }
+});
+
+import { normalizeSldOperation, isNormalizeError, prepareSldBatchOperations } from '../sldOperations';
+import { validateSldItemPropertyKeys } from '../../services/ChatService';
+import { AgentController } from '../AgentController';
 
 const CONNECT = {
     sourceItemId: 'a',
@@ -86,5 +103,56 @@ describe('normalizeSldOperation', () => {
         expect(isNormalizeError(r)).toBe(false);
         if (isNormalizeError(r)) return;
         expect(r.args).toEqual({});
+    });
+});
+
+describe('prepareSldBatchOperations & property key validation & telemetry', () => {
+    it('sorts contiguous index-based delete_connector operations descending while preserving tuple deletes and order', () => {
+        const prepared = prepareSldBatchOperations([
+            { tool: 'set_item_properties', itemId: 'spn1', properties: { Way: '12 way (2+10)' } },
+            { tool: 'delete_connector', connectorIndex: 1 },
+            { tool: 'delete_connector', connectorIndex: 5 },
+            { tool: 'delete_connector', connectorIndex: 2 },
+            { tool: 'delete_connector', sourceItemId: 'a', sourcePointKey: 'out1', targetItemId: 'b' },
+            { tool: 'connect_items', ...CONNECT }
+        ]);
+
+        expect(prepared.every(p => p.ok)).toBe(true);
+        const tools = prepared.map(p => (p.ok ? p.op.tool : 'err'));
+        expect(tools).toEqual([
+            'set_item_properties',
+            'delete_connector',
+            'delete_connector',
+            'delete_connector',
+            'delete_connector',
+            'connect_items'
+        ]);
+        const indices = prepared.slice(1, 4).map(p => (p.ok ? p.op.args.connectorIndex : -1));
+        expect(indices).toEqual([5, 2, 1]);
+    });
+
+    it('rejects unknown "Ways" typo on SPN DB and allows valid Way/Company keys', () => {
+        const dbRows = [{ Item: 'SPN DB', Way: '12 way (2+10)', Company: 'CPWD Approved Make', Rate: '2871', GS: 'DSR 2025: 2.3.3' }];
+        const err = validateSldItemPropertyKeys('SPN DB', { Ways: '2+10' }, { Way: '6 way (2+4)' }, dbRows);
+        expect(err).toContain("Unknown property 'Ways' for SPN DB");
+        expect(err).toContain('Way');
+
+        expect(validateSldItemPropertyKeys('SPN DB', { Way: '12 way (2+10)' }, { Way: '6 way (2+4)' }, dbRows)).toBeNull();
+    });
+
+    it('records failed actions accurately in AgentController when failedCount > 0 or success === false', async () => {
+        const ctrl = new AgentController();
+        ctrl.beginRun('test');
+        const hooks = ctrl.createHooks();
+
+        await hooks.beforeToolCall('layout_place_components', { components: [] });
+        hooks.afterToolCall('layout_place_components', { success: false, placedCount: 1, failedCount: 1, failed: [{ error: 'Unknown key(s): xunit' }] });
+
+        await hooks.beforeToolCall('validate_diagram', {});
+        hooks.afterToolCall('validate_diagram', { isValid: true, errors: [], warnings: [] });
+
+        const events = ctrl.getSnapshot().events.filter(e => e.kind === 'tool');
+        expect(events[0].ok).toBe(false);
+        expect(events[1].ok).toBe(true);
     });
 });

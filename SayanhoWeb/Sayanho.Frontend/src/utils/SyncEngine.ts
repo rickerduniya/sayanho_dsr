@@ -170,6 +170,8 @@ export interface SldGenerationResult {
 export interface SldGenerationOptions {
     // Items already staged or placed in SLD do not need to be recreated.
     existingSldItemIds?: ReadonlySet<string>;
+    // When false/omitted, symbols are materialized without generating auto-connectors.
+    autoWire?: boolean;
 }
 
 export interface UpstreamGroup {
@@ -506,15 +508,17 @@ export async function generateSldFromLayout(
         syncLinks.set(candidate.layoutComponent.id, item.uniqueID);
     }
 
-    for (const { candidate, item } of generated) {
-        if (!item || candidate.hierarchyLevel <= 0) continue;
+    if (options.autoWire) {
+        for (const { candidate, item } of generated) {
+            if (!item || candidate.hierarchyLevel <= 0) continue;
 
-        const upstreamDB = findUpstreamDB(candidate.layoutComponent, floorPlan);
-        if (upstreamDB && sldItemMap.has(upstreamDB.id)) {
-            const sourceItem = sldItemMap.get(upstreamDB.id)!;
-            connectors.push(
-                createConnector(sourceItem, item, upstreamDB, candidate.layoutComponent, floorPlan)
-            );
+            const upstreamDB = findUpstreamDB(candidate.layoutComponent, floorPlan);
+            if (upstreamDB && sldItemMap.has(upstreamDB.id)) {
+                const sourceItem = sldItemMap.get(upstreamDB.id)!;
+                connectors.push(
+                    createConnector(sourceItem, item, upstreamDB, candidate.layoutComponent, floorPlan)
+                );
+            }
         }
     }
 
@@ -595,18 +599,36 @@ async function createProperSldItem(
         accessories: []
     };
 
-    // 2. Fetch Properties & Defaults from API (applying CPWD sub-filter when defined)
+    // 2. Fetch Properties & Defaults from API (applying CPWD sub-filter and AC tonnage when defined)
+    const rawTr = Number(layoutComp.properties?.['recommendedTR'] ?? layoutComp.properties?.['tonnage']);
+    const isAcType = ['ac_point', 'split_ac', 'window_ac', 'cassette_ac'].includes(layoutComp.type)
+        || ['Air Conditioning', 'AC Point', 'Split AC'].includes(sldName);
+    const resolvedTr = isAcType && Number.isFinite(rawTr) && rawTr > 0 ? rawTr : undefined;
+
     try {
         const props = await getCachedItemProperties(sldName);
         if (props?.properties && props.properties.length > 0) {
             const subFilter = LAYOUT_COMPONENT_DEFINITIONS[layoutComp.type]?.dbSubFilter;
-            const matchedRow = subFilter
-                ? props.properties.find(row =>
+            const filteredBySub = subFilter
+                ? props.properties.filter(row =>
                     Object.entries(subFilter).every(([k, v]) =>
                         String(row[k] ?? '').toLowerCase().includes(String(v).toLowerCase())
                     )
-                  ) || props.properties[0]
-                : props.properties[0];
+                  )
+                : props.properties;
+            const pool = filteredBySub.length > 0 ? filteredBySub : props.properties;
+
+            let matchedRow = pool[0];
+            if (resolvedTr) {
+                const trFixed = resolvedTr.toFixed(1);
+                const matchesTr = (row: Record<string, string>) => {
+                    const spec = String(row['Capacity / Spec'] ?? row['Capacity'] ?? '');
+                    return spec.includes(`${trFixed} TR`) || spec.includes(`${resolvedTr} TR`);
+                };
+                const trInPool = pool.find(matchesTr);
+                const trAnywhere = props.properties.find(matchesTr);
+                matchedRow = trInPool || trAnywhere || pool[0];
+            }
             newItem.properties = [{ ...matchedRow }];
         }
         newItem.alternativeCompany1 = props?.alternativeCompany1 || '';
@@ -625,8 +647,7 @@ async function createProperSldItem(
         'Quantity': '1',
         'Room': layoutComp.roomId || '',
         '_layoutComponentId': layoutComp.id,
-        // Also store the reverse link if we have it, though usually syncLayoutToSld creates fresh items
-        // unless we implementing update logic.
+        ...(resolvedTr ? { 'recommendedTR': String(resolvedTr), 'tonnage': `${resolvedTr} TR` } : {})
     };
 
     // 3b. Stamp the layout wattage onto the SLD symbol so network analysis
@@ -637,11 +658,19 @@ async function createProperSldItem(
     {
         const layoutDef = LAYOUT_COMPONENT_DEFINITIONS[layoutComp.type];
         const explicitWatts = Number(layoutComp.properties?.wattage);
+        const trWatts = resolvedTr
+            ? (resolvedTr <= 1.0 ? 1200 : resolvedTr <= 1.5 ? 1600 : resolvedTr <= 2.0 ? 2200 : Math.round(resolvedTr * 1050))
+            : 0;
         const existingPower = newItem.properties[0]?.['Power'] || newItem.properties[0]?.['Power / Sweep'] || newItem.properties[0]?.['Wattage / Spec'];
         if (Number.isFinite(explicitWatts) && explicitWatts > 0) {
             newItem.properties[0] = {
                 ...newItem.properties[0],
                 'Power': `${explicitWatts} W`,
+            };
+        } else if (trWatts > 0) {
+            newItem.properties[0] = {
+                ...newItem.properties[0],
+                'Power': `${trWatts} W`,
             };
         } else if (!existingPower) {
             const defWatts = Number(layoutDef?.defaultWattage ?? 0);
@@ -678,7 +707,7 @@ async function createProperSldItem(
         "HTPN", "VTPN", "SPN DB", "Main Switch", "Change Over Switch",
         "Point Switch Board", "Avg. 5A Switch Board", "Busbar Chamber",
         "LT Cubical Panel", "VCB Panel", "Transformer", "DG Set", "Rising Mains",
-        "Air Conditioning", "Fire Alarm System", "Earth Busbar"
+        "Air Conditioning", "AC Point", "Split AC", "Fire Alarm System", "Earth Busbar"
     ].includes(sldName)) {
         // Initialize logic...
         try {
@@ -688,6 +717,19 @@ async function createProperSldItem(
                 if (initData.incomer) newItem.incomer = initData.incomer;
                 if (initData.outgoing) newItem.outgoing = initData.outgoing;
                 if (initData.accessories) newItem.accessories = initData.accessories;
+                if (Array.isArray(initData.properties) && initData.properties.length > 0 && initData.properties[0]) {
+                    const prevMeta = newItem.properties[0] || {};
+                    const explicitWatts = Number(layoutComp.properties?.wattage);
+                    newItem.properties[0] = {
+                        ...prevMeta,
+                        ...initData.properties[0],
+                        'Quantity': prevMeta['Quantity'] || '1',
+                        'Room': prevMeta['Room'] ?? '',
+                        '_layoutComponentId': prevMeta['_layoutComponentId'] || layoutComp.id,
+                        ...(resolvedTr ? { 'recommendedTR': String(resolvedTr), 'tonnage': `${resolvedTr} TR` } : {}),
+                        ...(Number.isFinite(explicitWatts) && explicitWatts > 0 ? { 'Power': `${explicitWatts} W` } : {})
+                    };
+                }
             }
 
             // Recalculate geometry

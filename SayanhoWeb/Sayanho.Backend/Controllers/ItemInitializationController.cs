@@ -22,7 +22,8 @@ namespace Sayanho.Backend.Controllers
             {
                 Incomer = new Dictionary<string, string>(),
                 Outgoing = new List<Dictionary<string, string>>(),
-                Accessories = new List<Dictionary<string, string>>()
+                Accessories = new List<Dictionary<string, string>>(),
+                Properties = new List<Dictionary<string, string>>()
             };
 
             var defaultValues = request.Properties;
@@ -155,19 +156,33 @@ namespace Sayanho.Backend.Controllers
                     }
                 }
 
-                // Auto-attach matching SPN DB Cable End Box (Sheet 18)
+                // Auto-attach matching SPN DB Cable End Box (Sheet 18: 6 way=2.23.1, 8 way=2.23.2, 10 way=2.23.3 for 2+10, 14 way=2.23.4 for 2+14)
                 var endBoxRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("End box for SPN DB", 2).Properties;
                 if (endBoxRows.Count > 0)
                 {
-                    var matchedEndBox = endBoxRows.FirstOrDefault(r =>
-                        ParseFirstInt(r.GetValueOrDefault("Way")) == ParseFirstInt(wayText)) ?? endBoxRows[0];
-                    var acc = new Dictionary<string, string>(matchedEndBox)
+                    int firstNum = ParseFirstInt(wayText);
+                    int outWays = int.TryParse(match.Value, out int parsedOut) ? parsedOut : 0;
+                    int totalWay = (wayText.StartsWith("2+") && outWays > 0) ? 2 + outWays : firstNum;
+
+                    var matchedEndBox =
+                        endBoxRows.FirstOrDefault(r => ParseFirstInt(r.GetValueOrDefault("Way")) == totalWay)
+                        ?? (outWays > 0 ? endBoxRows.FirstOrDefault(r => ParseFirstInt(r.GetValueOrDefault("Way")) == outWays) : null)
+                        ?? endBoxRows
+                            .Where(r => ParseFirstInt(r.GetValueOrDefault("Way")) >= (outWays > 0 ? outWays : totalWay))
+                            .OrderBy(r => ParseFirstInt(r.GetValueOrDefault("Way")))
+                            .FirstOrDefault()
+                        ?? endBoxRows.LastOrDefault();
+
+                    if (matchedEndBox != null)
                     {
-                        ["endbox_required"] = "true",
-                        ["number_of_endbox"] = "2",
-                        ["Item"] = "End box for SPN DB"
-                    };
-                    response.Accessories.Add(acc);
+                        var acc = new Dictionary<string, string>(matchedEndBox)
+                        {
+                            ["endbox_required"] = "true",
+                            ["number_of_endbox"] = "2",
+                            ["Item"] = "End box for SPN DB"
+                        };
+                        response.Accessories.Add(acc);
+                    }
                 }
             }
             else if (request.Name == "HTPN")
@@ -251,11 +266,65 @@ namespace Sayanho.Backend.Controllers
                     { "earthing_type", "Copper Plate (With Charcoal & Salt)" }
                 });
             }
-            else if (request.Name == "Air Conditioning")
+            else if (request.Name == "Air Conditioning" || request.Name == "AC Point" || request.Name == "Split AC")
             {
-                string acCat = firstProp.GetValueOrDefault("AC Category", "");
+                var acRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Air Conditioning", 2).Properties;
+                string trRaw = firstProp.GetValueOrDefault("recommendedTR", "")
+                    is { Length: > 0 } rt ? rt
+                    : firstProp.GetValueOrDefault("tonnage", "");
+                if (string.IsNullOrWhiteSpace(trRaw))
+                {
+                    var specStr = firstProp.GetValueOrDefault("Capacity / Spec", "");
+                    var trMatch = Regex.Match(specStr, @"(\d+(?:\.\d+)?)\s*(?:TR|Ton)", RegexOptions.IgnoreCase);
+                    if (trMatch.Success) trRaw = trMatch.Groups[1].Value;
+                }
+
+                Dictionary<string, string>? selectedAcRow = null;
+                if (double.TryParse(Regex.Match(trRaw ?? "", @"\d+(?:\.\d+)?").Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double tr) && tr > 0 && acRows.Count > 0)
+                {
+                    string requestedCat = firstProp.GetValueOrDefault("AC Category", "");
+                    var catPool = !string.IsNullOrWhiteSpace(requestedCat)
+                        ? acRows.Where(r => string.Equals(r.GetValueOrDefault("AC Category", ""), requestedCat, StringComparison.OrdinalIgnoreCase)).ToList()
+                        : new List<Dictionary<string, string>>();
+                    var searchPool = catPool.Count > 0 ? catPool : acRows;
+
+                    string targetTrFixed = tr.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+                    string? preferredDsr = tr <= 1.0 ? "32.1.1"
+                        : tr <= 1.5 ? (requestedCat.Contains("Split AC", StringComparison.OrdinalIgnoreCase) ? "32.3.1" : "32.1.2")
+                        : tr <= 2.0 ? "32.3.8"
+                        : null;
+
+                    selectedAcRow = (preferredDsr != null
+                            ? searchPool.FirstOrDefault(r => r.GetValueOrDefault("GS", "").Contains(preferredDsr, StringComparison.OrdinalIgnoreCase))
+                            : null)
+                        ?? searchPool.FirstOrDefault(r => r.GetValueOrDefault("Capacity / Spec", "").Contains($"{targetTrFixed} TR", StringComparison.OrdinalIgnoreCase))
+                        ?? acRows.FirstOrDefault(r => r.GetValueOrDefault("Capacity / Spec", "").Contains($"{targetTrFixed} TR", StringComparison.OrdinalIgnoreCase))
+                        ?? (preferredDsr != null
+                            ? acRows.FirstOrDefault(r => r.GetValueOrDefault("GS", "").Contains(preferredDsr, StringComparison.OrdinalIgnoreCase))
+                            : null)
+                        ?? searchPool.FirstOrDefault();
+
+                    if (selectedAcRow != null)
+                    {
+                        var updatedProps = new Dictionary<string, string>(firstProp);
+                        foreach (var kv in selectedAcRow)
+                        {
+                            updatedProps[kv.Key] = kv.Value;
+                        }
+                        if (!updatedProps.ContainsKey("Power") || updatedProps["Power"] == "1600 W" || string.IsNullOrWhiteSpace(updatedProps["Power"]))
+                        {
+                            int watts = tr <= 1.0 ? 1200 : tr <= 1.5 ? 1600 : tr <= 2.0 ? 2200 : (int)Math.Round(tr * 1050);
+                            updatedProps["Power"] = $"{watts} W";
+                        }
+                        updatedProps["recommendedTR"] = tr.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture);
+                        response.Properties.Add(updatedProps);
+                    }
+                }
+
+                string acCat = selectedAcRow?.GetValueOrDefault("AC Category", "") ?? firstProp.GetValueOrDefault("AC Category", "");
                 bool needsPiping = acCat.Contains("Split", StringComparison.OrdinalIgnoreCase) ||
-                                   acCat.Contains("Cassette", StringComparison.OrdinalIgnoreCase);
+                                   acCat.Contains("Cassette", StringComparison.OrdinalIgnoreCase) ||
+                                   request.Name == "Split AC";
                 if (needsPiping)
                 {
                     response.Accessories.Add(new Dictionary<string, string>
@@ -320,5 +389,6 @@ namespace Sayanho.Backend.Controllers
         public Dictionary<string, string> Incomer { get; set; } = new Dictionary<string, string>();
         public List<Dictionary<string, string>> Outgoing { get; set; } = new List<Dictionary<string, string>>();
         public List<Dictionary<string, string>> Accessories { get; set; } = new List<Dictionary<string, string>>();
+        public List<Dictionary<string, string>> Properties { get; set; } = new List<Dictionary<string, string>>();
     }
 }

@@ -26,7 +26,7 @@ vi.hoisted(() => {
 
 import axios from 'axios';
 import { apiTracer, tracedFetch } from '../apiTracer';
-import '../../services/api';
+import { api, clearApiPropertiesCache } from '../../services/api';
 
 describe('apiTracer & Network Monitor tracing', () => {
     beforeEach(() => {
@@ -125,5 +125,56 @@ describe('apiTracer & Network Monitor tracing', () => {
         expect(traces[0].url).toBe('https://example.test/ping');
         expect(traces[0].responseStatus).toBe(200);
         expect(traces[0].responseBody).toEqual({ pong: true });
+    });
+
+    it('caches /api/properties/* and /api/items/properties promises across concurrent & repeated calls', async () => {
+        clearApiPropertiesCache();
+        (globalThis as any).sessionStorage.clear();
+
+        let matCalls = 0;
+        let itemCalls = 0;
+        const origAdapter = axios.defaults.adapter;
+        axios.defaults.adapter = async (config) => {
+            const url = config.url || '';
+            if (url.includes('/properties/')) {
+                matCalls += 1;
+                return {
+                    data: { properties: [{ Conductor: 'Copper', Core: '2 Core' }], alternativeCompany1: '', alternativeCompany2: '', laying: {} },
+                    status: 200, statusText: 'OK', headers: {}, config
+                };
+            }
+            if (url.includes('/items/properties')) {
+                itemCalls += 1;
+                return {
+                    data: { properties: [{ Way: '12 way (2+10)' }], alternativeCompany1: '', alternativeCompany2: '' },
+                    status: 200, statusText: 'OK', headers: {}, config
+                };
+            }
+            return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+        };
+
+        try {
+            const [m1, m2, m3] = await Promise.all([
+                api.getMaterialProperties('Cable'),
+                api.getMaterialProperties('Cable'),
+                api.getMaterialProperties('Cable')
+            ]);
+            const m4 = await api.getMaterialProperties('Cable');
+            expect(matCalls).toBe(1);
+            expect(m1.properties[0].Core).toBe('2 Core');
+            expect(m4).toEqual(m2);
+
+            const [i1, i2] = await Promise.all([
+                api.getItemProperties('SPN DB', 2),
+                api.getItemProperties('SPN DB', 2)
+            ]);
+            const i3 = await api.getItemProperties('SPN DB', 2);
+            expect(itemCalls).toBe(1);
+            expect(i1.properties[0].Way).toBe('12 way (2+10)');
+            expect(i3).toEqual(i2);
+        } finally {
+            axios.defaults.adapter = origAdapter;
+            clearApiPropertiesCache();
+        }
     });
 });

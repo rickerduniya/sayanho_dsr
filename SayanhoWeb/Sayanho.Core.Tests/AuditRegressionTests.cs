@@ -2,8 +2,10 @@ using System.Drawing;
 using System.IO.Compression;
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging.Abstractions;
 using OfficeOpenXml;
+using Sayanho.Backend.Controllers;
 using Sayanho.Backend.Middleware;
 using Sayanho.Core.Logic;
 using Sayanho.Core.Models;
@@ -473,6 +475,107 @@ public class AuditRegressionTests
         manyAnalyzer.AnalyzeNetwork();
         var manyFindings = manyAnalyzer.RunCpwdComplianceAudit();
         Assert.Contains(manyFindings, f => f.Contains("[IS 732 Sub-Circuit]") && f.Contains("psb-many"));
+    }
+
+    [Fact]
+    public void ItemInitialization_MatchesSpnEndBoxByWay_MapsAcTonnage_And_Analyzes5ABoardLoad()
+    {
+        EnsureDbInitialized();
+        var controller = new ItemInitializationController();
+
+        // 1. SPN DB End Box matching across all 4 DSR 2.23 rows
+        var expectedEndBoxes = new[]
+        {
+            ("6 way (2+4)", "DSR 2025: 2.23.1"),
+            ("8 way (2+6)", "DSR 2025: 2.23.2"),
+            ("12 way (2+10)", "DSR 2025: 2.23.3"),
+            ("16 way (2+14)", "DSR 2025: 2.23.4")
+        };
+
+        foreach (var (way, expectedGs) in expectedEndBoxes)
+        {
+            var res = Assert.IsType<OkObjectResult>(controller.InitializeItem(new InitializeItemRequest
+            {
+                Name = "SPN DB",
+                Properties = new List<Dictionary<string, string>> { new() { ["Way"] = way } }
+            }));
+            var payload = Assert.IsType<InitializeItemResponse>(res.Value);
+            Assert.NotEmpty(payload.Accessories);
+            Assert.Equal(expectedGs, payload.Accessories[0].GetValueOrDefault("GS", ""));
+        }
+
+        // 2. AC tonnage initialization (1.0 TR, 1.5 TR, 2.0 TR)
+        var ac10 = Assert.IsType<InitializeItemResponse>(Assert.IsType<OkObjectResult>(controller.InitializeItem(new InitializeItemRequest
+        {
+            Name = "AC Point",
+            Properties = new List<Dictionary<string, string>> { new() { ["recommendedTR"] = "1.0", ["Power"] = "1600 W" } }
+        })).Value);
+        Assert.Contains("32.1.1", ac10.Properties[0].GetValueOrDefault("GS", ""));
+        Assert.Equal("1200 W", ac10.Properties[0].GetValueOrDefault("Power", ""));
+
+        var ac15 = Assert.IsType<InitializeItemResponse>(Assert.IsType<OkObjectResult>(controller.InitializeItem(new InitializeItemRequest
+        {
+            Name = "AC Point",
+            Properties = new List<Dictionary<string, string>> { new() { ["recommendedTR"] = "1.5" } }
+        })).Value);
+        Assert.Contains("32.1.2", ac15.Properties[0].GetValueOrDefault("GS", ""));
+        Assert.Equal("1600 W", ac15.Properties[0].GetValueOrDefault("Power", ""));
+
+        var ac20 = Assert.IsType<InitializeItemResponse>(Assert.IsType<OkObjectResult>(controller.InitializeItem(new InitializeItemRequest
+        {
+            Name = "Split AC",
+            Properties = new List<Dictionary<string, string>> { new() { ["recommendedTR"] = "2.0" } }
+        })).Value);
+        Assert.Contains("2.0 TR", ac20.Properties[0].GetValueOrDefault("Capacity / Spec", ""));
+        Assert.Equal("2200 W", ac20.Properties[0].GetValueOrDefault("Power", ""));
+
+        // 3. Avg. 5A Switch Board produces non-zero current (150 W) and zero [Migration] warnings
+        var src = new CanvasItem
+        {
+            UniqueID = "src-5a",
+            Name = "Source",
+            Properties = new List<Dictionary<string, string>> { new() { ["Type"] = "1-phase", ["Voltage"] = "230 V" } }
+        };
+        var spnProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("SPN DB", 2).Properties.Last();
+        var spn = new CanvasItem
+        {
+            UniqueID = "spn-16",
+            Name = "SPN DB",
+            Properties = new List<Dictionary<string, string>> { new(spnProps) { ["Way"] = "16 way (2+14)" } },
+            Accessories = new List<Dictionary<string, string>> { new() { ["endbox_required"] = "true", ["number_of_endbox"] = "2" } }
+        };
+        var sockProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Avg. 5A Switch Board", 2).Properties.First();
+        var sock5a = new CanvasItem
+        {
+            UniqueID = "sock-5a-1",
+            Name = "Avg. 5A Switch Board",
+            Properties = new List<Dictionary<string, string>> { new(sockProps) }
+        };
+        var c1 = new Connector(src, "out", spn, "in") { MaterialType = "Cable", Length = 5 };
+        var c2 = new Connector(spn, "out1", sock5a, "in") { MaterialType = "Wiring", Length = 8 };
+        var sheet = new CanvasSheet
+        {
+            SheetId = "s-5a",
+            Name = "SLD",
+            CanvasItems = new List<CanvasItem> { src, spn, sock5a },
+            StoredConnectors = new List<Connector> { c1, c2 }
+        };
+
+        var analyzer = new NetworkAnalyzer(new List<CanvasSheet> { sheet });
+        analyzer.AnalyzeNetwork();
+        double iSock = double.Parse(c2.CurrentValues["Current"].Split(' ')[0], System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(iSock > 0.5, $"Expected non-zero current for 150 W 5A board, got {iSock}");
+        Assert.DoesNotContain(analyzer.RunCpwdComplianceAudit(), f => f.Contains("[Migration]"));
+
+        // Verify CpwdEstimateEngine selects DSR 2.23.4 (Rs 990) for 16 way (2+14) End Box when accessories lack cached Rate
+        var summary = new CpwdEstimateEngine().GenerateEstimateSummary(new CpwdEstimateRequest
+        {
+            Sheets = new List<CanvasSheet> { sheet },
+            Options = new CpwdEstimateOptions { TaxParityMode = "CPWD_TaxInclusive" }
+        });
+        Assert.DoesNotContain(summary.Warnings, w => w.Contains("Fallback End Box"));
+        var ebLine = Assert.Single(summary.TopItems, t => t.ItemName.Contains("End box for SPN DB"));
+        Assert.Equal(990.0, ebLine.BasicRate);
     }
 
     private sealed class NonSeekableMemoryStream : MemoryStream

@@ -93,7 +93,7 @@ Work strictly in layer order. Load each layer's specialist skill via `load_skill
 - Decide circuit routing: dedicated `SPN DB` way by default, **or** `Point Switch Board` internal bars when no spare SPN DB way exists or no SPN DB is nearby (strictly within `<= 9` outputs & `<= 800 W`; never for 16A/AC/geyser).
 
 ### Layer 5 — Dedicated Heavy Appliances (`load_skill("specialist-hvac-waterheating")`)
-- Place `ac_point` / `split_ac` on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio`, avoiding direct throw onto bed pillows or open entry doors, and `>= 0.6 m` clear of `tube_light`.
+- Run `layout_suggest_ac_sizing` first on air-conditioned rooms, then place `ac_point` / `split_ac` on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio` **with `recommendedTR` passed** (so SLD initialization selects the exact DSR tonnage), avoiding direct throw onto bed pillows or open entry doors, and `>= 0.6 m` clear of `tube_light`.
 - Place `geyser_point` in `bathroom` wet/shower zones via `wallTag` + `offsetRatio` (`>= 0.6 m` clear of shower spray and on a separate wall segment from `exhaust_fan`). Never in WC-only `toilet` unless requested.
 
 ### Layer 6 — Distribution Boards & Layout Sign-Off (`load_skill("board-sizing")`)
@@ -106,6 +106,8 @@ Work strictly in layer order. Load each layer's specialist skill via `load_skill
 - Fix any visual defects in **at most 1 consolidated pass** (`layout_update_components` / `layout_delete_component`) before calling `request_review`.
 
 **Milestone: report placed load counts per room and the complete board schedule (type, way count, what each feeds, including any PSB internal-bar sockets) via `request_review` before generating the SLD.**
+
+- If `request_review` returns `userFeedback` asking for layout changes, apply those edits and run a quick `layout_capture_annotated_preview` (full plan or zoomed `roomId` crop) to verify every requested change visually **before** calling `layout_build_sld`.
 
 ## Phase 5 — Generate the schematic
 

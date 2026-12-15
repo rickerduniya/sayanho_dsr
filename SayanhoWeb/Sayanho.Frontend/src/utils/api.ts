@@ -80,7 +80,8 @@ export const fetchProperties = async (itemName: string): Promise<PropertyRespons
     inFlightPropertyFetches.set(cacheKey, promise);
     try {
         return await promise;
-    } finally {
+    } catch (err) {
         inFlightPropertyFetches.delete(cacheKey);
+        throw err;
     }
 };

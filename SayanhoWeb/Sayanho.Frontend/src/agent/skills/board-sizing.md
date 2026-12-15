@@ -29,10 +29,9 @@ Source
 
 ## Step 1 — Count SPN DB ways
 
-An SPN DB's Way property is written `2+N`, where N is the number of single-phase
-outgoing ways. Valid values from the database:
+An SPN DB's `Way` property (singular key `Way`, **never** `Ways`) is written `X way (2+N)`, where N is the number of single-phase outgoing ways. Exact valid strings from the CPWD DSR 2025 database:
 
-`2+2`, `2+4`, `2+6`, `2+8`, `2+10`, `2+12`, `2+14`, `2+16`, `2+18`
+`"6 way (2+4)"`, `"8 way (2+6)"`, `"12 way (2+10)"`, `"16 way (2+14)"` (max **14** outgoing ways per SPN DB)
 
 Ways needed on the SPN side:
 
@@ -44,31 +43,28 @@ spnWaysNeeded = (number of Point Switch Boards)
 # share their host Point Switch Board's SPN DB way.
 ```
 
-Add **20–25 % spare capacity**, then round **up** to the next valid Way value.
+Add **20–25 % spare capacity**, then round **up** to the next valid `Way` value.
 Spare ways are standard practice and cost nothing now; retrofitting a bigger
 board later costs a rewire.
 
-Example: 5 Point Switch Boards + 4 5A boards = 9 ways. 9 × 1.25 = 11.25 → choose
-`2+12`.
+Example: 5 Point Switch Boards + 3 5A boards = 8 ways. 8 × 1.25 = 10 → choose
+`"12 way (2+10)"` (or if 11+ ways, `"16 way (2+14)"`; if >14 ways, split across 2 SPN DBs).
 
 ## Step 2 — Decide how many SPN DBs
 
-- One SPN DB can serve up to 18 ways (`2+18`). Beyond that, add another.
+- One SPN DB can serve up to **14** outgoing ways (`"16 way (2+14)"`). Beyond that, add another.
 - Prefer a second SPN DB over a single maxed-out one when the dwelling has
   clearly separate zones (e.g. two floors, or a separate guest wing). Shorter
   final circuits mean less voltage drop.
-- For a typical 2–3 bedroom flat, one SPN DB is correct.
+- For a typical 2–3 bedroom flat, one SPN DB (or two for 15+ switchboard/5A circuits) is correct.
 
-Set the Way property when you create the SLD item, via `add_item_to_diagram`'s
-`properties` argument or `set_item_properties` afterwards. Then call
-`get_item_property_options` if a value is rejected — do not substitute a
-different value on your own.
+Set the `Way` property (key `Way`, singular) when you create or update the SLD item via `set_item_properties`. Call `get_item_property_options` if a value is rejected — do not substitute a different key or unverified value on your own.
 
 ## Step 3 — Count HTPN ways
 
-HTPN is a three-phase board with per-phase outgoing ways. Valid Way values:
+HTPN is a three-phase board with per-phase outgoing ways. Exact valid `Way` strings from the database:
 
-`4`, `6`, `8`
+`"4 way (4+12)"`, `"6 way (4+18)"`, `"8 way (4+24)"`
 
 Its outgoing connection point keys are phase-suffixed, three sets of `Way`:
 
@@ -115,9 +111,9 @@ Verify with `get_phase_balance` after wiring, and report the result.
 
 ## Step 5 — VTPN, only if needed
 
-A VTPN is only justified when you need **two or more HTPNs**. Valid Way values:
+A VTPN is only justified when you need **two or more HTPNs**. Valid `Way` values from the database:
 
-`4`, `6`, `8`, `12`
+`"4 way (4+12)"`, `"8 way (4+24)"`, `"12 way (4+36)"`
 
 ```
 vtpnWaysNeeded = number of HTPNs   (+ 25 % spare, rounded up to a valid value)

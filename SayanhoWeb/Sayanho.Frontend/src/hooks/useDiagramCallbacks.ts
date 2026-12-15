@@ -106,7 +106,10 @@ export const useDiagramCallbacks = (showToast: ShowToast) => {
         try {
             const props = await api.getItemProperties(itemData.name, 1);
             if (props?.properties && props.properties.length > 0) {
-                newItem.properties = [props.properties[0]];
+                newItem.properties = [{ ...props.properties[0] }];
+                if (newItem.name === 'Avg. 5A Switch Board' && !newItem.properties[0]['Power']) {
+                    newItem.properties[0] = { ...newItem.properties[0], Power: '150 W', Type: 'Power' };
+                }
             } else if (LOAD_ITEM_DEFAULTS[newItem.name]) {
                 newItem.properties = [{ ...LOAD_ITEM_DEFAULTS[newItem.name] }];
             }

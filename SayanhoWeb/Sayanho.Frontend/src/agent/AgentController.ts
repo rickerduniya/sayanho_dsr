@@ -27,6 +27,7 @@ export type AgentStatus =
     | 'stopping'        // stop requested, finishing current tool call
     | 'stopped'
     | 'completed'
+    | 'max_turns_reached'
     | 'error';
 
 export type AgentEventKind =
@@ -230,7 +231,7 @@ export class AgentController {
         this.log('info', message);
     }
 
-    finishRun(outcome: 'completed' | 'stopped' | 'error', message?: string) {
+    finishRun(outcome: 'completed' | 'stopped' | 'error' | 'max_turns_reached', message?: string) {
         // A stop that arrives while the model is mid-thought still ends as
         // 'stopped', so the UI never claims success for a halted run.
         const finalStatus = this.stopRequested && outcome !== 'error' ? 'stopped' : outcome;
@@ -238,6 +239,9 @@ export class AgentController {
         if (outcome === 'error' && message) {
             this.lastError = message;
             this.log('error', message);
+        } else if (outcome === 'max_turns_reached' && message) {
+            this.lastError = message;
+            this.log('info', message);
         } else if (message) {
             this.log('info', message);
         }
@@ -342,8 +346,15 @@ export class AgentController {
             },
 
             afterToolCall: (tool: string, result: any) => {
-                const ok = !(result && typeof result === 'object' && 'error' in result);
-                const detail = summarizeToolResult(result);
+                const parsed = typeof result === 'string' ? tryParseJson(result) : result;
+                const ok = !(
+                    parsed &&
+                    typeof parsed === 'object' &&
+                    (parsed.success === false ||
+                        (typeof parsed.failedCount === 'number' && parsed.failedCount > 0) ||
+                        Boolean(parsed.error))
+                );
+                const detail = summarizeToolResult(parsed ?? result);
                 const resultJson = stringifyForReport(result);
 
                 // Replace the pending entry for this tool with its outcome,
@@ -395,6 +406,14 @@ export class AgentController {
  * a handful of those would make the copied report unusable in a chat message. The
  * head of the payload is what diagnoses a problem; the tail rarely is.
  */
+const tryParseJson = (raw: string): any => {
+    try {
+        return JSON.parse(raw);
+    } catch {
+        return null;
+    }
+};
+
 const MAX_JSON_CHARS = 2000;
 
 const stringifyForReport = (value: any): string | undefined => {
@@ -467,6 +486,7 @@ function summarizeToolResult(result: any): string | undefined {
     if (typeof result.errorCount === 'number') return `${result.errorCount} errors, ${result.warningCount ?? 0} warnings`;
     if (typeof result.totalWatts === 'number') return `${result.totalWatts} W total`;
     if (result.id) return String(result.id).slice(0, 24);
+    if (result.success === false && result.message) return String(result.message).slice(0, 200);
     if (result.success) return 'done';
     return undefined;
 }

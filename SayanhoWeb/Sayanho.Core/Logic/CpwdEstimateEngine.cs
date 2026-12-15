@@ -1771,24 +1771,31 @@ namespace Sayanho.Core.Logic
                     if (endboxRow == null)
                     {
                         var dbRows = DatabaseLoader.LoadDefaultPropertiesFromDatabase(endboxType, 2, taxParityMode).Properties;
-                        int targetWay = (int)ParseFirstDouble(props.GetValueOrDefault("Way", ""), 0);
+                        string rawWay = props.GetValueOrDefault("Way", "");
+                        int firstWay = (int)ParseFirstDouble(rawWay, 0);
                         int plusNWay = 0;
-                        var mPlus = Regex.Match(props.GetValueOrDefault("Way", ""), @"\(\s*2\s*\+\s*(\d+)\s*\)");
+                        var mPlus = Regex.Match(rawWay, @"2\s*\+\s*(\d+)");
                         if (mPlus.Success) plusNWay = (int)ParseFirstDouble(mPlus.Groups[1].Value, 0);
+                        int totalWay = (rawWay.TrimStart().StartsWith("2+", StringComparison.Ordinal) && plusNWay > 0)
+                            ? 2 + plusNWay
+                            : firstWay;
 
-                        if (targetWay > 0)
+                        if (totalWay > 0 || plusNWay > 0)
                         {
-                            endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == targetWay);
+                            endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == totalWay);
+                            if (endboxRow == null && plusNWay > 0 && item.Name == "SPN DB")
+                                endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == plusNWay);
                             if (endboxRow == null && plusNWay > 0)
                                 endboxRow = dbRows.FirstOrDefault(r => (int)ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) == (2 + plusNWay));
+                            int cmpTarget = (item.Name == "SPN DB" && plusNWay > 0) ? plusNWay : totalWay;
                             endboxRow ??= dbRows
-                                .Where(r => ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) >= targetWay)
+                                .Where(r => ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0) >= cmpTarget)
                                 .OrderBy(r => ParseFirstDouble(r.GetValueOrDefault("Way", ""), 0))
                                 .FirstOrDefault();
                         }
                         if (endboxRow == null && dbRows.Count > 0)
                         {
-                            endboxRow = dbRows.FirstOrDefault();
+                            endboxRow = dbRows.LastOrDefault();
                             warn($"Fallback End Box row selected for '{item.Name}' Way='{props.GetValueOrDefault("Way", "")}'.");
                         }
                     }

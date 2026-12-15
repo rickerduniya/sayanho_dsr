@@ -58,6 +58,7 @@ const STATUS_TEXT: Record<AgentSnapshot['status'], string> = {
     stopping: 'Stopping',
     stopped: 'Stopped by user',
     completed: 'Completed',
+    max_turns_reached: 'Max tool turns reached',
     error: 'Failed'
 };
 

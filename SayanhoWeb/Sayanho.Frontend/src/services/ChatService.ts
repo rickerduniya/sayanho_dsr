@@ -15,7 +15,7 @@ import { useStore } from '../store/useStore';
 import { getSkill, getSkillIndex, listSkillNames } from '../agent/skills';
 import { captureSinglePlanPreview } from '../agent/planImages';
 import { looksUnfinished } from '../agent/turnHeuristics';
-import { normalizeSldOperation, isNormalizeError } from '../agent/sldOperations';
+import { prepareSldBatchOperations } from '../agent/sldOperations';
 import type { AgentHooks } from '../agent/AgentController';
 import { API_URL as BACKEND_API_URL } from '../config/api';
 
@@ -234,6 +234,55 @@ function extractCallsFromMalformedText(text: string): any[] {
     return calls;
 }
 
+const ITEM_SPECIFIC_ALLOWED_KEYS: Record<string, string[]> = {
+    'Source': ['Type', 'Voltage', 'Frequency', 'Phase', 'Label', 'Description'],
+    'Text': ['Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'],
+    'Text Box': ['Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'],
+    'Note': ['Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'],
+    'Portal': ['NetId', 'Direction', 'Label']
+};
+
+const GENERAL_SLD_META_KEYS = [
+    'Type', 'Voltage', 'Frequency', 'Label', 'Description',
+    'Power', 'Wattage', 'Capacity', 'Phase', 'Quantity', 'Room', 'Length',
+    'recommendedTR', 'tonnage'
+];
+
+export function validateSldItemPropertyKeys(
+    itemName: string,
+    updates: Record<string, any>,
+    currentProps: Record<string, string> = {},
+    dbRows: Array<Record<string, string>> = []
+): string | null {
+    const updateKeys = Object.keys(updates || {});
+    if (updateKeys.length === 0) return null;
+
+    const dynamicKeys = dbRows.length > 0
+        ? Object.keys(dbRows[0] || {}).filter(
+            k => !['Item', 'Rate', 'Rate_Excl_Tax', 'Rate_Incl_Tax', 'Description', 'GS', 'Source', 'Tax Basis', 'Unit'].includes(k)
+          )
+        : [];
+
+    const specific = ITEM_SPECIFIC_ALLOWED_KEYS[itemName];
+    const allowed = new Set<string>([
+        ...(specific ?? GENERAL_SLD_META_KEYS),
+        ...dynamicKeys,
+        ...Object.keys(currentProps || {})
+    ]);
+
+    const unknown = updateKeys.filter(k => !allowed.has(k));
+    if (unknown.length > 0) {
+        const validDisplay = Array.from(
+            new Set([
+                ...dynamicKeys,
+                ...(specific ?? ['Label', 'Type', 'Voltage', 'Frequency'])
+            ])
+        );
+        return `Unknown property '${unknown[0]}' for ${itemName}. Valid property keys: ${validDisplay.join(', ')}`;
+    }
+    return null;
+}
+
 export class ChatService {
     private history: ChatMessage[] = [];
     private currentDiagramContext: string = '';
@@ -290,9 +339,15 @@ export class ChatService {
      */
     private imageRequestBudget = Number.POSITIVE_INFINITY;
     private pendingPreviewImage: { caption: string; dataUri: string } | null = null;
+    private sldPhaseStarted = false;
+    private lastRunOutcome: 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' = 'completed';
 
     constructor() {
         this.reset();
+    }
+
+    getLastRunOutcome(): 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' {
+        return this.lastRunOutcome;
     }
 
     setDiagramCallbacks(callbacks: DiagramCallbacks) {
@@ -312,6 +367,8 @@ export class ChatService {
         this.cancelActiveRequest();
         this.imageRequestBudget = Number.POSITIVE_INFINITY;
         this.pendingPreviewImage = null;
+        this.sldPhaseStarted = false;
+        this.lastRunOutcome = 'completed';
         this.staticSystemPrompt = `You are the design agent for Sayanho, an electrical design application with two linked views:
 
 - LAYOUT: an architectural floor plan where physical devices are placed in rooms.
@@ -510,9 +567,11 @@ short; the user watches a live action log, so do not narrate every call.`;
             finalContent = `[USER EXPLICITLY MARKED THIS AS A DATABASE QUERY. YOU MUST USE DATABASE TOOLS]\n${finalContent}`;
         }
 
+        this.lastRunOutcome = 'completed';
         const userMessage: ChatMessage = { role: 'user', content: finalContent };
         if (images && images.length > 0) {
             userMessage.images = images;
+            userMessage.imageKind = 'base';
             // Keep vision context alive across the multi-turn layout and
             // self-critique workflow. See imageRequestBudget.
             this.imageRequestBudget = 30;
@@ -533,25 +592,24 @@ short; the user watches a live action log, so do not narrate every call.`;
             const zaiReasoningEffort = (provider === 'zai' && (settings as any).reasoningEffort?.enabled)
                 ? (settings as any).reasoningEffort.effort
                 : undefined;
-            const callProvider = async () => {
+            const callProvider = async (disableTools: boolean = false) => {
                 const signal = this.activeAbortController?.signal;
                 const result = provider === 'groq'
-                    ? await this.callGroq(apiKey, modelName, baseUrl, signal)
+                    ? await this.callGroq(apiKey, modelName, baseUrl, signal, disableTools)
                     : provider === 'openrouter'
-                        ? await this.callOpenRouter(apiKey, modelName, baseUrl, extraHeaders, reasoning, signal)
+                        ? await this.callOpenRouter(apiKey, modelName, baseUrl, extraHeaders, reasoning, signal, disableTools)
                         : provider === 'mistral'
-                            ? await this.callMistral(apiKey, modelName, baseUrl, signal)
+                            ? await this.callMistral(apiKey, modelName, baseUrl, signal, disableTools)
                             : provider === 'bai'
-                                ? await this.callBai(apiKey, modelName, baseUrl, signal)
+                                ? await this.callBai(apiKey, modelName, baseUrl, signal, disableTools)
                                 : provider === 'orcarouter'
-                                    ? await this.callOrcaRouter(apiKey, modelName, baseUrl, reasoningEffort, signal)
+                                    ? await this.callOrcaRouter(apiKey, modelName, baseUrl, reasoningEffort, signal, disableTools)
                                     : provider === 'zai'
-                                        ? await this.callZai(apiKey, modelName, baseUrl, zaiThinking, zaiReasoningEffort, signal)
-                                        : await this.callGemini(apiKey, modelName, signal);
+                                        ? await this.callZai(apiKey, modelName, baseUrl, zaiThinking, zaiReasoningEffort, signal, disableTools)
+                                        : await this.callGemini(apiKey, modelName, signal, disableTools);
 
-                // Charged only on a successful response, so a rate-limited retry
-                // does not silently burn the agent's chance to look at the plan.
-                if (this.imageRequestBudget > 0 && Number.isFinite(this.imageRequestBudget)) {
+                // Charged only on a successful tool-enabled request, limiting new preview attachments.
+                if (!disableTools && this.imageRequestBudget > 0 && Number.isFinite(this.imageRequestBudget)) {
                     this.imageRequestBudget -= 1;
                 }
                 return result;
@@ -559,7 +617,7 @@ short; the user watches a live action log, so do not narrate every call.`;
 
             let response: any;
             try {
-                response = await this.callWithThrottleAndRetry(callProvider, requestsPerMinute, retryOnError, maxRetryAttempts);
+                response = await this.callWithThrottleAndRetry(() => callProvider(false), requestsPerMinute, retryOnError, maxRetryAttempts);
             } catch (error: any) {
                 const errStr = JSON.stringify(error?.response?.data || error?.message || '');
                 if (errStr.includes("thought_signature")) {
@@ -583,7 +641,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     }
 
                     // Retry
-                    response = await this.callWithThrottleAndRetry(callProvider, requestsPerMinute, retryOnError, maxRetryAttempts);
+                    response = await this.callWithThrottleAndRetry(() => callProvider(false), requestsPerMinute, retryOnError, maxRetryAttempts);
                 } else {
                     throw error;
                 }
@@ -594,169 +652,14 @@ short; the user watches a live action log, so do not narrate every call.`;
             let currentTurn = 0;
             let toolCallsExecuted = 0;
             let continuationNudges = 0;
+            let exitedOnTurnCap = false;
 
             while (currentTurn < maxTurns) {
                 currentTurn++;
 
-                let textResponse = '';
-                const toolCalls: any[] = [];
-
-                if (provider === 'groq' || provider === 'openrouter' || provider === 'mistral' || provider === 'bai' || provider === 'orcarouter' || provider === 'zai') {
-                    const choice = response?.choices?.[0];
-                    const msg = choice?.message;
-                    if (!msg) {
-                        // Same reasoning as the Gemini branch below: report the
-                        // provider's own stop reason rather than a generic string,
-                        // so a token-limit stop is not mistaken for a network fault.
-                        const finish = choice?.finish_reason;
-                        const apiError = (response as any)?.error?.message;
-                        if (apiError) throw new Error(`Provider error: ${apiError}`);
-                        throw new Error(
-                            finish === 'length'
-                                ? 'The model hit its output token limit mid-reply. Ask it to work in smaller batches, or raise the output limit.'
-                                : finish
-                                    ? `The model returned no message (finish_reason: ${finish}).`
-                                    : 'The model returned an empty response.'
-                        );
-                    }
-                    const rawContentStr = msg.content ? String(msg.content) : '';
-                    const extractedFromText = this.extractToolCallsFromText(rawContentStr);
-                    const contentStr = extractedFromText.cleanedText;
-                    // OpenRouter calls it `reasoning`; OrcaRouter and Z.ai surface
-                    // the trace as `reasoning_content` (same as B.AI's
-                    // DeepSeek/GLM-family models which use the DeepSeek field
-                    // name `reasoning_content`).
-                    const rawReasoningStr = (msg as any).reasoning
-                        ? String((msg as any).reasoning)
-                        : ((msg as any).reasoning_content ? String((msg as any).reasoning_content) : '');
-                    const extractedFromReasoning = this.extractToolCallsFromText(rawReasoningStr);
-                    const reasoningStr = extractedFromReasoning.cleanedText;
-                    textResponse = contentStr;
-                    if ((provider === 'openrouter' || provider === 'bai' || provider === 'orcarouter' || provider === 'zai') && reasoningStr && reasoningStr.trim()) {
-                        textResponse = `${contentStr || ''}${contentStr ? '\n\n' : ''}**Reasoning**\n\n\`\`\`\n${reasoningStr}\n\`\`\``;
-                    }
-                    if (Array.isArray(msg.tool_calls)) {
-                        msg.tool_calls.forEach((tc: any) => {
-                            const fn = tc?.function;
-                            const name = fn?.name;
-                            const args = fn?.arguments;
-                            if (!name) return;
-                            toolCalls.push({
-                                id: tc?.id || ('call_' + Math.random().toString(36).substr(2, 9)),
-                                type: tc?.type || 'function',
-                                function: {
-                                    name,
-                                    arguments: typeof args === 'string' ? args : JSON.stringify(args || {})
-                                }
-                            });
-                        });
-                    } else {
-                        if (extractedFromText.toolCalls.length > 0) extractedFromText.toolCalls.forEach(tc => toolCalls.push(tc));
-                        if (extractedFromReasoning.toolCalls.length > 0) extractedFromReasoning.toolCalls.forEach(tc => toolCalls.push(tc));
-                    }
-                } else {
-                    const candidate = response.candidates?.[0];
-
-                    // Gemini sometimes answers a function-calling request with
-                    // Python-ish pseudo-code or brace-notation JSON instead of
-                    // structured calls, and the API rejects its own output as
-                    // MALFORMED_FUNCTION_CALL. The intended calls are sometimes
-                    // recoverable from finishMessage, but when finishMessage only
-                    // says "Function call is empty", Gemini Flash Lite emits the
-                    // call body as plain text parts in candidate.content.parts.
-                    // Try both sources before giving up.
-                    if (candidate?.finishReason === 'MALFORMED_FUNCTION_CALL') {
-                        // Source 1: finishMessage (e.g. Python pseudo-code)
-                        const recovered = extractCallsFromMalformedText(candidate?.finishMessage || '');
-                        if (recovered.length > 0) {
-                            console.warn(`[ChatService] Recovered ${recovered.length} tool call(s) from MALFORMED finishMessage.`);
-                            recovered.forEach(tc => toolCalls.push(tc));
-                            textResponse = 'Recovered the intended tool calls from a malformed model reply.';
-                        }
-
-                        // Source 2: text parts in candidate.content (Gemini Flash Lite
-                        // emits the tool call as scattered text parts rather than a
-                        // structured functionCall part, so finishMessage is empty).
-                        if (toolCalls.length === 0 && candidate?.content?.parts) {
-                            const partsText = (candidate.content.parts as any[])
-                                .filter(p => typeof p.text === 'string')
-                                .map(p => p.text as string)
-                                .join('');
-                            if (partsText.trim()) {
-                                const recoveredFromParts = extractCallsFromMalformedText(partsText);
-                                if (recoveredFromParts.length > 0) {
-                                    console.warn(`[ChatService] Recovered ${recoveredFromParts.length} tool call(s) from MALFORMED content.parts text.`);
-                                    recoveredFromParts.forEach(tc => toolCalls.push(tc));
-                                    textResponse = 'Recovered the intended tool calls from a malformed model reply (text parts).';
-                                }
-                            }
-                        }
-                    }
-
-
-                    // Gemini returns a candidate with no `content` when it stops
-                    // for a reason other than producing text: MAX_TOKENS,
-                    // SAFETY, RECITATION, or MALFORMED_FUNCTION_CALL. The old
-                    // message ("No response from AI") threw all of those away,
-                    // which made a token-limit stop indistinguishable from a
-                    // network failure. Report what actually happened.
-                    if (toolCalls.length === 0 && (!candidate || !candidate.content)) {
-                        const reason = candidate?.finishReason || response?.promptFeedback?.blockReason;
-                        const usage = response?.usageMetadata;
-
-                        const explain = (r?: string): string => {
-                            switch (r) {
-                                case 'MAX_TOKENS':
-                                    return 'The model hit its output token limit mid-reply. This usually means it tried to emit too many tool calls at once — ask it to work in smaller batches, or raise the model\'s output limit.';
-                                case 'SAFETY':
-                                    return 'The model stopped for safety filtering.';
-                                case 'RECITATION':
-                                    return 'The model stopped because its reply matched training data too closely.';
-                                case 'MALFORMED_FUNCTION_CALL':
-                                    return 'The model emitted a malformed tool call. Retry; if it persists the tool schema may be too large for this model.';
-                                case 'PROHIBITED_CONTENT':
-                                case 'BLOCKLIST':
-                                    return 'The request was blocked by content filtering.';
-                                default:
-                                    return r
-                                        ? `The model returned no content (finishReason: ${r}).`
-                                        : 'The model returned an empty response with no reason given.';
-                            }
-                        };
-
-                        const detail = usage
-                            ? ` Tokens: ${usage.promptTokenCount ?? '?'} prompt, ${usage.candidatesTokenCount ?? 0} output, ${usage.totalTokenCount ?? '?'} total.`
-                            : '';
-
-                        throw new Error(`${explain(reason)}${detail}`);
-                    }
-
-                    // A MALFORMED_FUNCTION_CALL candidate has recovered calls but
-                    // no `content` at all, so this must tolerate its absence.
-                    const parts = candidate?.content?.parts || [];
-
-                    for (const part of parts) {
-                        if (part.text) {
-                            textResponse += part.text;
-                        }
-                        if (part.thought) {
-                            textResponse += (textResponse ? '\n\n' : '') + "**Reasoning**\n\n```\n" + part.thought + "\n```";
-                        }
-                        if (part.functionCall) {
-                            // CRITICAL: thoughtSignature is a SIBLING to functionCall in the part, not nested inside functionCall
-                            toolCalls.push({
-                                id: 'call_' + Math.random().toString(36).substr(2, 9),
-                                type: 'function',
-                                function: {
-                                    name: part.functionCall.name,
-                                    arguments: JSON.stringify(part.functionCall.args || {})
-                                },
-                                // Store thoughtSignature at the tool call level (sibling pattern)
-                                thoughtSignature: part.thoughtSignature || undefined
-                            });
-                        }
-                    }
-                }
+                const parsedReply = this.parseProviderReply(response, provider);
+                let textResponse = parsedReply.textResponse;
+                const toolCalls = parsedReply.toolCalls;
 
                 if (textResponse || toolCalls.length > 0) {
                     if (!textResponse.trim() && toolCalls.length > 0) {
@@ -795,7 +698,11 @@ short; the user watches a live action log, so do not narrate every call.`;
                             role: 'user',
                             content: '[SYSTEM] You ended your turn without calling any tool, but your message describes work you were about to do. Nothing was executed. Either perform that work now with the appropriate tool calls, or — if the design is genuinely finished — run layout_validate and validate_diagram, then give your final summary.'
                         });
-                        response = await this.callWithThrottleAndRetry(callProvider, requestsPerMinute, retryOnError, maxRetryAttempts);
+                        if (currentTurn >= maxTurns) {
+                            exitedOnTurnCap = true;
+                            break;
+                        }
+                        response = await this.callWithThrottleAndRetry(() => callProvider(false), requestsPerMinute, retryOnError, maxRetryAttempts);
                         continue;
                     }
                     break;
@@ -832,10 +739,13 @@ short; the user watches a live action log, so do not narrate every call.`;
                     if (toolCallsExecuted >= maxCalls) {
                         const reason = `Safety limit of ${maxCalls} tool calls reached.`;
                         appendCancelledToolResponses(idx, reason);
+                        const limitMsg = `Stopped: reached the safety limit of ${maxCalls} tool calls. Increase Max tool calls in AI Settings if needed.`;
+                        this.lastRunOutcome = 'max_calls_reached';
                         this.history.push({
                             role: 'assistant',
-                            content: `Stopped: reached the safety limit of ${maxCalls} tool calls. Increase Max tool calls in AI Settings if needed.`
+                            content: limitMsg
                         });
+                        this.agentHooks?.onAssistantText(limitMsg);
                         return [...this.history];
                     }
 
@@ -855,6 +765,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                         const proceed = await this.agentHooks.beforeToolCall(toolCall.function.name, args);
                         if (!proceed) {
                             appendCancelledToolResponses(idx, 'Stopped at user request.');
+                            this.lastRunOutcome = 'stopped';
                             this.history.push({
                                 role: 'assistant',
                                 content: 'Stopped at your request. Everything placed so far is on the canvas and fully editable.'
@@ -895,14 +806,35 @@ short; the user watches a live action log, so do not narrate every call.`;
                     });
                 }
 
-                response = await this.callWithThrottleAndRetry(callProvider, requestsPerMinute, retryOnError, maxRetryAttempts);
+                if (currentTurn >= maxTurns) {
+                    exitedOnTurnCap = true;
+                    break;
+                }
+
+                response = await this.callWithThrottleAndRetry(() => callProvider(false), requestsPerMinute, retryOnError, maxRetryAttempts);
             }
 
-            if (currentTurn >= maxTurns) {
+            if (exitedOnTurnCap || currentTurn >= maxTurns && this.lastRunOutcome === 'completed' && this.history[this.history.length - 1]?.role === 'tool') {
+                this.lastRunOutcome = 'max_turns_reached';
+                this.history.push({
+                    role: 'user',
+                    content: `[SYSTEM] Safety limit of ${maxTurns} tool turns reached. Do NOT call any tools. Summarize in clear bullets: (1) completed work so far, and (2) exact remaining steps still needed (for example: re-run sld_auto_rate, validate_diagram, get_phase_balance, or get_cpwd_estimate_summary).`
+                });
+                let wrapUpText = `Stopped: reached the safety limit of ${maxTurns} tool turns. Increase Max tool turns in AI Settings and run remaining checks (sld_auto_rate, validate_diagram, get_cpwd_estimate_summary) if not yet completed.`;
+                try {
+                    const wrapRes = await this.callWithThrottleAndRetry(() => callProvider(true), requestsPerMinute, retryOnError, maxRetryAttempts);
+                    const parsedWrap = this.parseProviderReply(wrapRes, provider);
+                    if (parsedWrap.textResponse.trim()) {
+                        wrapUpText = `${parsedWrap.textResponse.trim()}\n\n*(Stopped at tool turn limit of ${maxTurns}.)*`;
+                    }
+                } catch {
+                    // Keep deterministic fallback wrap-up message
+                }
                 this.history.push({
                     role: 'assistant',
-                    content: `Stopped: reached the safety limit of ${maxTurns} tool turns. Increase Max tool turns in AI Settings if needed.`
+                    content: wrapUpText
                 });
+                this.agentHooks?.onAssistantText(wrapUpText);
             }
 
             return [...this.history];
@@ -912,6 +844,139 @@ short; the user watches a live action log, so do not narrate every call.`;
         } finally {
             this.pendingPreviewImage = null;
         }
+    }
+
+    private parseProviderReply(response: any, provider: string): { textResponse: string; toolCalls: any[] } {
+        let textResponse = '';
+        const toolCalls: any[] = [];
+
+        if (provider === 'groq' || provider === 'openrouter' || provider === 'mistral' || provider === 'bai' || provider === 'orcarouter' || provider === 'zai') {
+            const choice = response?.choices?.[0];
+            const msg = choice?.message;
+            if (!msg) {
+                const finish = choice?.finish_reason;
+                const apiError = (response as any)?.error?.message;
+                if (apiError) throw new Error(`Provider error: ${apiError}`);
+                throw new Error(
+                    finish === 'length'
+                        ? 'The model hit its output token limit mid-reply. Ask it to work in smaller batches, or raise the output limit.'
+                        : finish
+                            ? `The model returned no message (finish_reason: ${finish}).`
+                            : 'The model returned an empty response.'
+                );
+            }
+            const rawContentStr = msg.content ? String(msg.content) : '';
+            const extractedFromText = this.extractToolCallsFromText(rawContentStr);
+            const contentStr = extractedFromText.cleanedText;
+            const rawReasoningStr = (msg as any).reasoning
+                ? String((msg as any).reasoning)
+                : ((msg as any).reasoning_content ? String((msg as any).reasoning_content) : '');
+            const extractedFromReasoning = this.extractToolCallsFromText(rawReasoningStr);
+            const reasoningStr = extractedFromReasoning.cleanedText;
+            textResponse = contentStr;
+            if ((provider === 'openrouter' || provider === 'bai' || provider === 'orcarouter' || provider === 'zai') && reasoningStr && reasoningStr.trim()) {
+                textResponse = `${contentStr || ''}${contentStr ? '\n\n' : ''}**Reasoning**\n\n\`\`\`\n${reasoningStr}\n\`\`\``;
+            }
+            if (Array.isArray(msg.tool_calls)) {
+                msg.tool_calls.forEach((tc: any) => {
+                    const fn = tc?.function;
+                    const name = fn?.name;
+                    const args = fn?.arguments;
+                    if (!name) return;
+                    toolCalls.push({
+                        id: tc?.id || ('call_' + Math.random().toString(36).substr(2, 9)),
+                        type: tc?.type || 'function',
+                        function: {
+                            name,
+                            arguments: typeof args === 'string' ? args : JSON.stringify(args || {})
+                        }
+                    });
+                });
+            } else {
+                if (extractedFromText.toolCalls.length > 0) extractedFromText.toolCalls.forEach(tc => toolCalls.push(tc));
+                if (extractedFromReasoning.toolCalls.length > 0) extractedFromReasoning.toolCalls.forEach(tc => toolCalls.push(tc));
+            }
+        } else {
+            const candidate = response.candidates?.[0];
+
+            if (candidate?.finishReason === 'MALFORMED_FUNCTION_CALL') {
+                const recovered = extractCallsFromMalformedText(candidate?.finishMessage || '');
+                if (recovered.length > 0) {
+                    console.warn(`[ChatService] Recovered ${recovered.length} tool call(s) from MALFORMED finishMessage.`);
+                    recovered.forEach(tc => toolCalls.push(tc));
+                    textResponse = 'Recovered the intended tool calls from a malformed model reply.';
+                }
+
+                if (toolCalls.length === 0 && candidate?.content?.parts) {
+                    const partsText = (candidate.content.parts as any[])
+                        .filter(p => typeof p.text === 'string')
+                        .map(p => p.text as string)
+                        .join('');
+                    if (partsText.trim()) {
+                        const recoveredFromParts = extractCallsFromMalformedText(partsText);
+                        if (recoveredFromParts.length > 0) {
+                            console.warn(`[ChatService] Recovered ${recoveredFromParts.length} tool call(s) from MALFORMED content.parts text.`);
+                            recoveredFromParts.forEach(tc => toolCalls.push(tc));
+                            textResponse = 'Recovered the intended tool calls from a malformed model reply (text parts).';
+                        }
+                    }
+                }
+            }
+
+            if (toolCalls.length === 0 && (!candidate || !candidate.content)) {
+                const reason = candidate?.finishReason || response?.promptFeedback?.blockReason;
+                const usage = response?.usageMetadata;
+
+                const explain = (r?: string): string => {
+                    switch (r) {
+                        case 'MAX_TOKENS':
+                            return 'The model hit its output token limit mid-reply. This usually means it tried to emit too many tool calls at once — ask it to work in smaller batches, or raise the model\'s output limit.';
+                        case 'SAFETY':
+                            return 'The model stopped for safety filtering.';
+                        case 'RECITATION':
+                            return 'The model stopped because its reply matched training data too closely.';
+                        case 'MALFORMED_FUNCTION_CALL':
+                            return 'The model emitted a malformed tool call. Retry; if it persists the tool schema may be too large for this model.';
+                        case 'PROHIBITED_CONTENT':
+                        case 'BLOCKLIST':
+                            return 'The request was blocked by content filtering.';
+                        default:
+                            return r
+                                ? `The model returned no content (finishReason: ${r}).`
+                                : 'The model returned an empty response with no reason given.';
+                    }
+                };
+
+                const detail = usage
+                    ? ` Tokens: ${usage.promptTokenCount ?? '?'} prompt, ${usage.candidatesTokenCount ?? 0} output, ${usage.totalTokenCount ?? '?'} total.`
+                    : '';
+
+                throw new Error(`${explain(reason)}${detail}`);
+            }
+
+            const parts = candidate?.content?.parts || [];
+            for (const part of parts) {
+                if (part.text) {
+                    textResponse += part.text;
+                }
+                if (part.thought) {
+                    textResponse += (textResponse ? '\n\n' : '') + "**Reasoning**\n\n```\n" + part.thought + "\n```";
+                }
+                if (part.functionCall) {
+                    toolCalls.push({
+                        id: 'call_' + Math.random().toString(36).substr(2, 9),
+                        type: 'function',
+                        function: {
+                            name: part.functionCall.name,
+                            arguments: JSON.stringify(part.functionCall.args || {})
+                        },
+                        thoughtSignature: part.thoughtSignature || undefined
+                    });
+                }
+            }
+        }
+
+        return { textResponse, toolCalls };
     }
 
     private async sleep(ms: number): Promise<void> {
@@ -1032,8 +1097,9 @@ short; the user watches a live action log, so do not narrate every call.`;
     }
 
     private shouldIncludeMessageImages(msg: ChatMessage, msgIndex: number, history: ChatMessage[] = this.history): boolean {
-        if (!this.shouldSendImages() || !msg.images || msg.images.length === 0) return false;
-        if (msg.imageKind !== 'tagged_preview') return true; // always keep base floor plan
+        if (!msg.images || msg.images.length === 0) return false;
+        // Never strip the base floor plan image (preserves the KV prompt cache prefix).
+        if (msg.imageKind !== 'tagged_preview') return true;
         // Keep only the single most recent tagged_preview message
         for (let i = history.length - 1; i > msgIndex; i--) {
             if (history[i].imageKind === 'tagged_preview') return false;
@@ -1041,13 +1107,15 @@ short; the user watches a live action log, so do not narrate every call.`;
         return true;
     }
 
-    private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any, signal?: AbortSignal): Promise<any> {
+    private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model: model,
-            messages: this.buildOpenAiMessages(),
-            tools: this.getOpenAiTools(),
-            tool_choice: "auto"
+            messages: this.buildOpenAiMessages()
         };
+        if (!disableTools) {
+            body.tools = this.getOpenAiTools();
+            body.tool_choice = "auto";
+        }
         if (reasoning) body.reasoning = reasoning;
 
         const response = await axios.post(`${baseUrl}/chat/completions`, body, {
@@ -1091,7 +1159,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         });
     }
 
-    private async callGemini(apiKey: string, model: string, signal?: AbortSignal): Promise<any> {
+    private async callGemini(apiKey: string, model: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const currentToolMode = !!this.agentHooks;
         if (this.cachedModelName !== model || this.cachedToolMode !== currentToolMode) {
             this.cachedContentName = null;
@@ -1101,7 +1169,7 @@ short; the user watches a live action log, so do not narrate every call.`;
         }
 
         // 1. Try to use or create cached content for Static Prompt + Tools.
-        if (!this.cachedContentName && !this.cacheUnavailable) {
+        if (!disableTools && !this.cachedContentName && !this.cacheUnavailable) {
             try {
                 // Create cache
                 const cacheUrl = `https://generativelanguage.googleapis.com/v1beta/cachedContents?key=${apiKey}`;
@@ -1144,11 +1212,13 @@ short; the user watches a live action log, so do not narrate every call.`;
             contents: contents
         };
 
-        if (this.cachedContentName) {
+        if (!disableTools && this.cachedContentName) {
             body.cachedContent = this.cachedContentName;
         } else {
             body.systemInstruction = { parts: [{ text: this.staticSystemPrompt }] };
-            body.tools = [{ functionDeclarations: this.getGeminiTools() }];
+            if (!disableTools) {
+                body.tools = [{ functionDeclarations: this.getGeminiTools() }];
+            }
         }
 
         try {
@@ -1162,7 +1232,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             if (this.cachedContentName && e.response && e.response.status === 404) {
                 console.warn("[ChatService] Cache not found (404), validating cache and retrying...");
                 this.cachedContentName = null;
-                return this.callGemini(apiKey, model, signal); // Recursive retry (once)
+                return this.callGemini(apiKey, model, signal, disableTools); // Recursive retry (once)
             }
             throw e;
         }
@@ -1255,12 +1325,12 @@ short; the user watches a live action log, so do not narrate every call.`;
         return { contents, systemInstruction };
     }
 
-    private async callGroq(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
-        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal);
+    private async callGroq(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
+        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal, disableTools);
     }
 
-    private async callMistral(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
-        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal);
+    private async callMistral(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
+        return this.callOpenRouter(apiKey, model, baseUrl, undefined, undefined, signal, disableTools);
     }
 
     /**
@@ -1278,15 +1348,18 @@ short; the user watches a live action log, so do not narrate every call.`;
      * the OpenAI SDK uses) and the omission of OpenRouter's `reasoning` field,
      * which B.AI does not define for this endpoint.
      */
-    private async callBai(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal): Promise<any> {
+    private async callBai(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
+        const body: any = {
+            model,
+            messages: this.buildOpenAiMessages()
+        };
+        if (!disableTools) {
+            body.tools = this.getOpenAiTools();
+            body.tool_choice = 'auto';
+        }
         const response = await axios.post(
             `${this.normalizeBaseUrl(baseUrl, 'https://api.b.ai/v1')}/chat/completions`,
-            {
-                model,
-                messages: this.buildOpenAiMessages(),
-                tools: this.getOpenAiTools(),
-                tool_choice: 'auto'
-            },
+            body,
             {
                 signal,
                 headers: {
@@ -1323,13 +1396,15 @@ short; the user watches a live action log, so do not narrate every call.`;
      *   `reasoning_content` on the chat-completion message, already handled by
      *   the shared OpenAI-shape reply parser.
      */
-    private async callOrcaRouter(apiKey: string, model: string, baseUrl: string, reasoningEffort?: string, signal?: AbortSignal): Promise<any> {
+    private async callOrcaRouter(apiKey: string, model: string, baseUrl: string, reasoningEffort?: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model,
-            messages: this.buildOpenAiMessages(),
-            tools: this.getOpenAiTools(),
-            tool_choice: 'auto'
+            messages: this.buildOpenAiMessages()
         };
+        if (!disableTools) {
+            body.tools = this.getOpenAiTools();
+            body.tool_choice = 'auto';
+        }
         // Only sent when the user enables it in AI Settings. Non-reasoning
         // models ignore it; reasoning families (o-series, Claude, Gemini
         // thinking, Grok) use it to size the hidden thinking pass.
@@ -1382,13 +1457,15 @@ short; the user watches a live action log, so do not narrate every call.`;
      *   https://api.z.ai/api/coding/paas/v4 instead; the Settings field is
      *   free text so both work.
      */
-    private async callZai(apiKey: string, model: string, baseUrl: string, thinking?: string, reasoningEffort?: string, signal?: AbortSignal): Promise<any> {
+    private async callZai(apiKey: string, model: string, baseUrl: string, thinking?: string, reasoningEffort?: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model,
-            messages: this.buildOpenAiMessages(),
-            tools: this.getOpenAiTools(),
-            tool_choice: 'auto'
+            messages: this.buildOpenAiMessages()
         };
+        if (!disableTools) {
+            body.tools = this.getOpenAiTools();
+            body.tool_choice = 'auto';
+        }
         if (thinking) body.thinking = { type: thinking };
         // GLM-5.2+ only; other models would not know this field, so it stays
         // off unless explicitly enabled.
@@ -1546,7 +1623,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return this.updateConnectorTool(args.connectorIndex, args.updates);
 
             case 'delete_connector':
-                return this.deleteConnectorTool(args.connectorIndex);
+                return this.deleteConnectorTool(args);
 
             case 'auto_arrange':
                 return this.autoLayoutActiveSheetTool();
@@ -1593,18 +1670,23 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return layoutAgentTools.suggestPositionsBatch(args.requests, args.planId);
 
             case 'layout_place_component':
+                this.sldPhaseStarted = false;
                 return layoutAgentTools.placeComponent(args);
 
             case 'layout_place_components':
+                this.sldPhaseStarted = false;
                 return layoutAgentTools.placeComponents(args.components, args.planId);
 
             case 'layout_update_component':
+                this.sldPhaseStarted = false;
                 return layoutAgentTools.updateComponent(args);
 
             case 'layout_update_components':
+                this.sldPhaseStarted = false;
                 return layoutAgentTools.updateComponents(args.updates, args.planId);
 
             case 'layout_delete_component':
+                this.sldPhaseStarted = false;
                 return layoutAgentTools.deleteComponent(args.id, args.planId);
 
             case 'layout_add_text':
@@ -1623,8 +1705,9 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return layoutAgentTools.setRoomInfo(args);
 
             case 'layout_set_rooms_info': {
+                this.sldPhaseStarted = false;
                 const res = layoutAgentTools.setRoomsInfo(args.rooms, args.planId);
-                if (res && !res.error) {
+                if (res && !res.error && this.shouldSendImages() && !this.sldPhaseStarted) {
                     const state = useLayoutStore.getState();
                     const plan = args.planId
                         ? state.floorPlans.find(p => p.id === args.planId)
@@ -1648,6 +1731,17 @@ short; the user watches a live action log, so do not narrate every call.`;
                     ? state.floorPlans.find(p => p.id === args.planId)
                     : state.getCurrentFloorPlan();
                 if (!plan) return { error: 'No active floor plan found.' };
+                if (!this.shouldSendImages() || this.sldPhaseStarted) {
+                    return {
+                        ok: true,
+                        planId: plan.id,
+                        roomId: args.roomId ?? null,
+                        skippedImage: true,
+                        reason: this.sldPhaseStarted
+                            ? 'SLD phase already started; layout preview skipped to preserve prompt cache.'
+                            : 'Image attachment budget exhausted; proceed with layout_validate and SLD steps.'
+                    };
+                }
                 const preview = await captureSinglePlanPreview(plan, {
                     includeTags: args.includeTags !== false,
                     annotate: true,
@@ -1676,8 +1770,13 @@ short; the user watches a live action log, so do not narrate every call.`;
             case 'layout_get_load_summary':
                 return layoutAgentTools.getLoadSummary(args.planId);
 
-            case 'layout_build_sld':
-                return layoutAgentTools.buildSldFromLayout({ planId: args.planId });
+            case 'layout_build_sld': {
+                const res = await layoutAgentTools.buildSldFromLayout({ planId: args.planId, autoWire: false });
+                if (res && !res.error) {
+                    this.sldPhaseStarted = true;
+                }
+                return res;
+            }
 
             case 'layout_arrange_sld':
                 return layoutAgentTools.arrangeSld(args.gapFactor);
@@ -2153,14 +2252,20 @@ short; the user watches a live action log, so do not narrate every call.`;
         return { success: true, movedCount: resolved.length };
     }
 
-    private setItemPropertiesTool(itemId?: string, properties?: Record<string, any>): any {
+    private async setItemPropertiesTool(itemId?: string, properties?: Record<string, any>): Promise<any> {
         if (!this.diagramCallbacks?.updateItemRaw && !this.diagramCallbacks?.updateItemProperties) {
             return { error: 'Item update actions not available.' };
         }
         if (!itemId) return { error: 'itemId is required.' };
-        if (!properties || typeof properties !== 'object') return { error: 'properties must be an object.' };
+        if (!properties || typeof properties !== 'object' || Array.isArray(properties)) {
+            return { error: 'properties must be an object.' };
+        }
         const r = this.resolveActiveSheetItemId(itemId);
         if ('error' in r) return { error: r.error };
+
+        const sheet = this.getActiveSheet();
+        const item = sheet?.canvasItems.find(i => i.uniqueID === r.id);
+        if (!item) return { error: 'Item not found.' };
 
         const safeProps: Record<string, string> = {};
         Object.entries(properties).forEach(([k, v]) => {
@@ -2168,7 +2273,23 @@ short; the user watches a live action log, so do not narrate every call.`;
             safeProps[String(k)] = String(v);
         });
 
-        return this.applyItemPropertiesLikeHuman(r.id, safeProps);
+        let rows: Record<string, string>[] = [];
+        try {
+            const resp = await api.getItemProperties(item.name, 2);
+            rows = resp?.properties || [];
+        } catch {
+            rows = [];
+        }
+
+        const keyError = validateSldItemPropertyKeys(
+            item.name,
+            safeProps,
+            (item.properties?.[0] || {}) as Record<string, string>,
+            rows
+        );
+        if (keyError) return { error: keyError };
+
+        return this.applyItemPropertiesLikeHuman(r.id, safeProps, rows.length > 0 ? rows : undefined);
     }
 
     private async normalizeItemPropertiesTool(itemId?: string): Promise<any> {
@@ -2588,16 +2709,45 @@ short; the user watches a live action log, so do not narrate every call.`;
         return { success: true };
     }
 
-    private deleteConnectorTool(connectorIndex?: number): any {
+    private deleteConnectorTool(argsOrIndex?: any): any {
         if (!this.diagramCallbacks?.deleteConnector) return { error: 'deleteConnector not available.' };
         const sheet = this.getActiveSheet();
         if (!sheet) return { error: 'No active sheet.' };
-        const idx = Number(connectorIndex);
+
+        const args = (argsOrIndex && typeof argsOrIndex === 'object')
+            ? argsOrIndex
+            : { connectorIndex: argsOrIndex };
+
+        if (args.sourceItemId && args.targetItemId) {
+            const src = this.resolveActiveSheetItemId(String(args.sourceItemId));
+            if ('error' in src) return { error: src.error };
+            const dst = this.resolveActiveSheetItemId(String(args.targetItemId));
+            if ('error' in dst) return { error: dst.error };
+
+            const srcKey = args.sourcePointKey !== undefined ? String(args.sourcePointKey) : undefined;
+            const dstKey = args.targetPointKey !== undefined ? String(args.targetPointKey) : undefined;
+
+            const idx = sheet.storedConnectors.findIndex(c =>
+                c.sourceItem?.uniqueID === src.id &&
+                c.targetItem?.uniqueID === dst.id &&
+                (!srcKey || c.sourcePointKey === srcKey) &&
+                (!dstKey || c.targetPointKey === dstKey)
+            );
+            if (idx < 0) {
+                return {
+                    error: `Connector not found for ${src.id}${srcKey ? `:${srcKey}` : ''} -> ${dst.id}${dstKey ? `:${dstKey}` : ''}.`
+                };
+            }
+            this.diagramCallbacks.deleteConnector(idx);
+            return { success: true, deletedIndex: idx };
+        }
+
+        const idx = Number(args.connectorIndex);
         if (!Number.isFinite(idx) || idx < 0 || idx >= sheet.storedConnectors.length) {
             return { error: 'connectorIndex is invalid.' };
         }
         this.diagramCallbacks.deleteConnector(idx);
-        return { success: true };
+        return { success: true, deletedIndex: idx };
     }
 
     private autoLayoutActiveSheetTool(): any {
@@ -2692,22 +2842,22 @@ short; the user watches a live action log, so do not narrate every call.`;
             return { error: 'operations must be a non-empty array.' };
         }
 
+        const prepared = prepareSldBatchOperations(operations);
         const results: any[] = [];
         let failedCount = 0;
 
-        for (const op of operations) {
-            const normalized = normalizeSldOperation(op);
-            if (isNormalizeError(normalized)) {
-                results.push(normalized);
+        for (const entry of prepared) {
+            if (!entry.ok) {
+                results.push(entry.error);
                 failedCount++;
                 if (stopOnError) break;
                 continue;
             }
 
-            const res = await this.handleToolCall(normalized.tool, normalized.args);
+            const res = await this.handleToolCall(entry.op.tool, entry.op.args);
             const isErr = res && typeof res === 'object' && 'error' in res;
             if (isErr) failedCount++;
-            results.push({ tool: normalized.tool, result: res });
+            results.push({ tool: entry.op.tool, result: res });
             if (stopOnError && isErr) break;
         }
 
@@ -2948,6 +3098,8 @@ short; the user watches a live action log, so do not narrate every call.`;
             snapToWall: { type: "boolean", description: "Defaults to true for wall-mounted types. For lights, switch boards, AC and geyser points it also seats the fitting just inside the served room (re-seats when dragged across a partition wall) — do not combine with an explicit rotation." },
             label: { type: "string" },
             wattage: { type: "number", description: "Overrides the catalog default. Only set when the user specified a rating." },
+            tonnage: { type: "number", description: "Optional AC cooling capacity in TR (e.g. 1.0, 1.5, 2.0) for ac_point / split_ac / window_ac / cassette_ac." },
+            recommendedTR: { type: "number", description: "Alias for tonnage (directly pass recommendedTR from layout_suggest_ac_sizing)." },
             planId: { type: "string" }
         };
 
@@ -3124,16 +3276,21 @@ short; the user watches a live action log, so do not narrate every call.`;
                 },
                 required: ["connectorIndex", "updates"]
             }),
-            f("delete_connector", "Delete a connector by index.", {
+            f("delete_connector", "Delete a connector by endpoint tuple { sourceItemId, sourcePointKey, targetItemId } (preferred — immune to index shifts) or by connectorIndex.", {
                 type: "object",
-                properties: { connectorIndex: { type: "number" } },
-                required: ["connectorIndex"]
+                properties: {
+                    sourceItemId: { type: "string", description: "Source item ID (or 8-char prefix) for safe tuple matching." },
+                    sourcePointKey: { type: "string", description: "Source connection point key, e.g. 'out1' or 'out1_Red Phase'." },
+                    targetItemId: { type: "string", description: "Target item ID (or 8-char prefix) for safe tuple matching." },
+                    targetPointKey: { type: "string", description: "Optional target connection point key." },
+                    connectorIndex: { type: "number", description: "Zero-based index in storedConnectors (used if endpoint tuple is omitted; pass descending indices in batches)." }
+                }
             }),
             f("auto_arrange", "Auto-arrange items on the active sheet.", { type: "object", properties: {} }),
             f("sld_auto_rate", "Run backend auto-rating on all SLD sheets: sizes breakers and cables from network analysis and writes the ratings back (undo-safe). Run after wiring is complete, before validate_diagram. Reports success/message plus a process log tail.", { type: "object", properties: {} }),
             f("undo", "Undo the last action.", { type: "object", properties: {} }),
             f("redo", "Redo the last undone action.", { type: "object", properties: {} }),
-            f("apply_sld_operations", "Run several SLD tool calls in one request. Each operation is { \"tool\": \"<tool_name>\", ...that tool's arguments }, or { \"tool\": \"<tool_name>\", \"args\": { ... } } — both shapes work. Use it for connect_items, set_item_properties and delete_connector batches (delete_connector is only available inside this batch during a design run, not as a standalone call).", {
+            f("apply_sld_operations", "Run several SLD tool calls in one request. Each operation is { \"tool\": \"<tool_name>\", ...that tool's arguments }, or { \"tool\": \"<tool_name>\", \"args\": { ... } } — both shapes work. Use it for connect_items, set_item_properties and delete_connector batches. Prefer tuple matching { sourceItemId, sourcePointKey, targetItemId } for delete_connector (index-based deletes are automatically sorted descending).", {
                 type: "object",
                 properties: {
                     operations: {

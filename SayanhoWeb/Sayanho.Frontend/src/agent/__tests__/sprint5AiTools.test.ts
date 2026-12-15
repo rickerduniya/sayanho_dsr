@@ -222,4 +222,38 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         expect(roomsPayload[0].components[0].type).toBe('led_panel_2x2');
         expect(roomsPayload[1].components[0].type).toBe('bldc_ceiling_fan');
     });
+
+    it('rejects unknown *unit keys in layout_place_component(s) and propagates AC tonnage', () => {
+        const badSingle = layoutAgentTools.placeComponent({
+            type: 'bldc_ceiling_fan',
+            roomId: 'conf_1',
+            xunit: 150,
+            yunit: 120
+        } as any);
+        expect(badSingle.error).toContain('Unknown key(s): xunit, yunit');
+
+        const batch = layoutAgentTools.placeComponents([
+            {
+                type: 'bldc_ceiling_fan',
+                roomId: 'conf_1',
+                xunit2: 0,
+                labelunit: 'Bad Fan'
+            } as any,
+            {
+                type: 'split_ac',
+                roomId: 'conf_1',
+                x: 200,
+                y: 2,
+                recommendedTR: 1.5
+            }
+        ]);
+        expect(batch.success).toBe(false);
+        expect(batch.placedCount).toBe(1);
+        expect(batch.failedCount).toBe(1);
+        expect(batch.failed[0].error).toContain('Unknown key(s)');
+
+        const placedComp = useLayoutStore.getState().floorPlans[0].components.find(c => c.id === batch.placed[0].id);
+        expect(placedComp?.properties?.recommendedTR).toBe('1.5');
+        expect(placedComp?.properties?.wattage).toBe('1600');
+    });
 });

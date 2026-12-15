@@ -7,7 +7,7 @@
 
 import { CanvasSheet, CanvasItem, Connector } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
-import { findAllIncompatibleConnectors } from './PhaseCompatibility';
+import { findAllIncompatibleConnectors, isEarthingConnector } from './PhaseCompatibility';
 
 export interface LoadAnalysis {
     totalPower: number;
@@ -363,6 +363,101 @@ export class DiagramContextBuilder {
             }
         });
 
+        // Reachability & phase check from all Source nodes over outgoing connectors
+        const allItemsWithSheet: Array<{ item: CanvasItem; sheetName: string }> = [];
+        const allPowerConnectors: Connector[] = [];
+        const nonPoweredNames = new Set([
+            'Source', 'Text', 'Text Box', 'Note',
+            'Earthing', 'Earth Busbar', 'Lightning Conductor', 'Cable Tray'
+        ]);
+        const isEndLoadName = (name: string) =>
+            !!name && !nonPoweredNames.has(name) && name !== 'Portal' && name !== 'UPS' &&
+            (name === 'Avg. 5A Switch Board' ||
+                !/db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set/i.test(name));
+
+        for (const sheet of sheets) {
+            for (const it of sheet.canvasItems) {
+                allItemsWithSheet.push({ item: it, sheetName: sheet.name });
+            }
+            for (const c of sheet.storedConnectors) {
+                if (!isEarthingConnector(c)) allPowerConnectors.push(c);
+            }
+        }
+
+        const sourceNodes = allItemsWithSheet.filter(e => e.item.name === 'Source');
+        if (sourceNodes.length > 0) {
+            const outgoingMap = new Map<string, string[]>();
+            for (const c of allPowerConnectors) {
+                const sid = c.sourceItem?.uniqueID;
+                const tid = c.targetItem?.uniqueID;
+                if (!sid || !tid) continue;
+                const list = outgoingMap.get(sid) ?? [];
+                list.push(tid);
+                outgoingMap.set(sid, list);
+            }
+
+            const reachable = new Set<string>();
+            const queue: string[] = [];
+            for (const { item } of sourceNodes) {
+                if (!reachable.has(item.uniqueID)) {
+                    reachable.add(item.uniqueID);
+                    queue.push(item.uniqueID);
+                }
+            }
+
+            const portalPartners = new Map<string, string[]>();
+            byNet.forEach((arr) => {
+                for (const a of arr) {
+                    const others = arr.filter(b => b.uniqueID !== a.uniqueID).map(b => b.uniqueID);
+                    portalPartners.set(a.uniqueID, others);
+                }
+            });
+
+            while (queue.length > 0) {
+                const cur = queue.shift()!;
+                const nexts = [
+                    ...(outgoingMap.get(cur) ?? []),
+                    ...(portalPartners.get(cur) ?? [])
+                ];
+                for (const nid of nexts) {
+                    if (!reachable.has(nid)) {
+                        reachable.add(nid);
+                        queue.push(nid);
+                    }
+                }
+            }
+
+            const reportedUnpowered = new Set<string>();
+            for (const { item, sheetName } of allItemsWithSheet) {
+                if (nonPoweredNames.has(item.name)) continue;
+                if (!reachable.has(item.uniqueID)) {
+                    reportedUnpowered.add(item.uniqueID);
+                    errors.push(
+                        `[${sheetName}] unpowered_item: ${item.name} (${item.uniqueID.substring(0, 8)}) is not reachable from any Source.`
+                    );
+                }
+            }
+
+            // Catch any end-load still reporting Phase "Unknown" or blank after analysis
+            for (const sheet of sheets) {
+                const itemById = new Map(sheet.canvasItems.map(i => [i.uniqueID, i] as const));
+                for (const c of sheet.storedConnectors) {
+                    if (isEarthingConnector(c)) continue;
+                    const dst = (c.targetItem?.uniqueID ? itemById.get(c.targetItem.uniqueID) : undefined) || c.targetItem;
+                    if (!dst || !isEndLoadName(dst.name) || reportedUnpowered.has(dst.uniqueID)) continue;
+                    const phase = c.currentValues && 'Phase' in c.currentValues
+                        ? (c.currentValues.Phase || 'Unknown')
+                        : undefined;
+                    if (phase === 'Unknown') {
+                        reportedUnpowered.add(dst.uniqueID);
+                        errors.push(
+                            `[${sheet.name}] unpowered_item: ${dst.name} (${dst.uniqueID.substring(0, 8)}) has Phase "Unknown" (unpowered branch).`
+                        );
+                    }
+                }
+            }
+        }
+
         return { isValid: errors.length === 0, errors, warnings };
     }
 
@@ -384,7 +479,8 @@ export class DiagramContextBuilder {
 
         const isLoadItem = (name: string) =>
             !!name && name !== 'Source' && name !== 'Portal' && name !== 'UPS' &&
-            !/db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set|earth|cable tray|lightning/i.test(name);
+            (name === 'Avg. 5A Switch Board' ||
+                !/db|panel|switch|mcb|mccb|rccb|busbar|rising mains|transformer|dg set|earth|cable tray|lightning/i.test(name));
 
         const parseLoadWatts = (item: CanvasItem): number => {
             const props = (item.properties?.[0] || {}) as Record<string, string>;
@@ -403,6 +499,7 @@ export class DiagramContextBuilder {
                 else if (/\b(?:TR|Ton(?:s)?)\b/i.test(raw)) val *= 1500;
                 if (val > 0) return val;
             }
+            if (item.name === 'Avg. 5A Switch Board') return 150;
             return 0;
         };
 

@@ -125,4 +125,55 @@ describe('Audit Regression Suite (Physics, DiagramContext, Catalog)', () => {
         expect(LAYOUT_COMPONENT_DEFINITIONS.air_circulator).toBeDefined();
         expect(LAYOUT_COMPONENT_DEFINITIONS.changeover_switch).toBeDefined();
     });
+
+    it('flags unpowered_item branches in validateDiagram and counts Avg. 5A Switch Board load at 150 W', () => {
+        const source = makeItem('src', 'Source', { Type: '1-phase', Voltage: '230 V' }, ['out']);
+        const spn = makeItem('spn', 'SPN DB', { Way: '6 way (2+4)' }, ['in', 'out1', 'out2']);
+        const psbFed = makeItem('psb1', 'Point Switch Board', {}, ['in', 'out1']);
+        const lightFed = makeItem('l1', 'Tube Light', { Power: '18 W' }, ['in']);
+        const sock5a = makeItem('s5a', 'Avg. 5A Switch Board', {}, ['in']);
+        const orphanPsb = makeItem('psb2', 'Point Switch Board', {}, ['in', 'out1']);
+        const orphanBulb = makeItem('b1', 'Bulb', { Power: '9 W' }, ['in']);
+
+        const cSrcSpn = makeConn(source, 'out', spn, 'in');
+        const cSpnPsb = makeConn(spn, 'out1', psbFed, 'in');
+        const cSpn5a = makeConn(spn, 'out2', sock5a, 'in', { materialType: 'Wiring' });
+        const cPsbL1 = makeConn(psbFed, 'out1', lightFed, 'in', { materialType: 'Wiring' });
+        // Unfed downstream link (orphanPsb is not wired from SPN DB)
+        const cOrphan = makeConn(orphanPsb, 'out1', orphanBulb, 'in', { materialType: 'Wiring' });
+
+        const sheet: CanvasSheet = {
+            sheetId: 's_unpowered',
+            name: 'Floor 1',
+            canvasItems: [source, spn, psbFed, lightFed, sock5a, orphanPsb, orphanBulb],
+            storedConnectors: [cSrcSpn, cSpnPsb, cSpn5a, cPsbL1, cOrphan],
+            existingLinePoints: [], existingConnections: [], scale: 1, viewportX: 0, viewportY: 0, undoStack: [], redoStack: []
+        };
+
+        new NetworkAnalyzer([sheet]).analyzeNetwork();
+        const analysis = DiagramContextBuilder.getLoadAnalysis([sheet]);
+        // Fed R-phase: 18 W Tube Light + 150 W Avg. 5A Switch Board = 168 W; plus 9 W unfed bulb = 177 W total
+        expect(analysis.perPhase.R.power).toBeCloseTo(168, 1);
+        expect(analysis.totalPower).toBeCloseTo(177, 1);
+        expect(analysis.perPhase.R.items).toContain('Avg. 5A Switch Board');
+
+        const validation = DiagramContextBuilder.validateDiagram([sheet]);
+        expect(validation.isValid).toBe(false);
+        expect(validation.errors.some(e => e.includes('unpowered_item') && e.includes('psb2'))).toBe(true);
+        expect(validation.errors.some(e => e.includes('unpowered_item') && e.includes('b1'))).toBe(true);
+        expect(validation.errors.some(e => e.includes('s5a'))).toBe(false);
+
+        // Also flag connected loads whose analyzed phase is "Unknown"
+        const unknownConn = makeConn(spn, 'out3', orphanBulb, 'in', {
+            materialType: 'Wiring',
+            currentValues: { Phase: 'Unknown', Current: '0 A' }
+        });
+        const unknownValidation = DiagramContextBuilder.validateDiagram([{
+            ...sheet,
+            canvasItems: [source, spn, orphanBulb],
+            storedConnectors: [cSrcSpn, unknownConn]
+        }]);
+        expect(unknownValidation.isValid).toBe(false);
+        expect(unknownValidation.errors.some(e => e.includes('unpowered_item') && e.includes('Phase "Unknown"'))).toBe(true);
+    });
 });

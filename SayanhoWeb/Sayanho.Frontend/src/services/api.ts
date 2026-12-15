@@ -198,6 +198,7 @@ const hashString = (str: string): string => {
 };
 
 const inFlightRequests = new Map<string, Promise<any>>();
+const propertiesCache = new Map<string, Promise<any>>();
 
 const coalesceRequest = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
     const existing = inFlightRequests.get(key);
@@ -208,6 +209,10 @@ const coalesceRequest = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
     inFlightRequests.set(key, p);
     return p;
 };
+
+export function clearApiPropertiesCache(): void {
+    propertiesCache.clear();
+}
 
 let memoryItemsCatalog: ItemData[] | null = null;
 
@@ -276,21 +281,34 @@ export const api = {
         alternativeCompany1: string;
         alternativeCompany2: string;
     }> => {
+        const memKey = `itemProps:${name}:${condition}`;
+        const existingMem = propertiesCache.get(memKey);
+        if (existingMem) return existingMem;
+
         const cacheKey = CacheService.generateKey('properties', { name, condition });
         const cached = CacheService.get<{
             properties: Record<string, string>[];
             alternativeCompany1: string;
             alternativeCompany2: string;
         }>(cacheKey);
-        if (cached) return cached;
+        if (cached) {
+            const resolved = Promise.resolve(cached);
+            propertiesCache.set(memKey, resolved);
+            return resolved;
+        }
 
-        return coalesceRequest(cacheKey, async () => {
-            const response = await axios.get(`${API_URL}/items/properties`, {
-                params: { name, condition }
-            });
+        const req = axios.get(`${API_URL}/items/properties`, {
+            params: { name, condition }
+        }).then((response) => {
             CacheService.set(cacheKey, response.data);
             return response.data;
+        }).catch((err) => {
+            propertiesCache.delete(memKey);
+            throw err;
         });
+
+        propertiesCache.set(memKey, req);
+        return req;
     },
 
     getMaterialProperties: async (materialType: string): Promise<{
@@ -299,13 +317,39 @@ export const api = {
         alternativeCompany2: string;
         laying?: Record<string, string> | null;
     }> => {
-        const response = await axios.get(`${API_URL}/properties/${encodeURIComponent(materialType)}`);
-        return {
-            properties: response.data?.properties ?? response.data?.Properties ?? [],
-            alternativeCompany1: response.data?.alternativeCompany1 ?? response.data?.AlternativeCompany1 ?? '',
-            alternativeCompany2: response.data?.alternativeCompany2 ?? response.data?.AlternativeCompany2 ?? '',
-            laying: response.data?.laying ?? response.data?.Laying ?? null
-        };
+        const memKey = `props:${materialType}`;
+        const existingMem = propertiesCache.get(memKey);
+        if (existingMem) return existingMem;
+
+        const cacheKey = CacheService.generateKey('materialProperties', { materialType });
+        const cached = CacheService.get<{
+            properties: Record<string, string>[];
+            alternativeCompany1: string;
+            alternativeCompany2: string;
+            laying?: Record<string, string> | null;
+        }>(cacheKey);
+        if (cached) {
+            const resolved = Promise.resolve(cached);
+            propertiesCache.set(memKey, resolved);
+            return resolved;
+        }
+
+        const req = axios.get(`${API_URL}/properties/${encodeURIComponent(materialType)}`).then((response) => {
+            const normalized = {
+                properties: response.data?.properties ?? response.data?.Properties ?? [],
+                alternativeCompany1: response.data?.alternativeCompany1 ?? response.data?.AlternativeCompany1 ?? '',
+                alternativeCompany2: response.data?.alternativeCompany2 ?? response.data?.AlternativeCompany2 ?? '',
+                laying: response.data?.laying ?? response.data?.Laying ?? null
+            };
+            CacheService.set(cacheKey, normalized);
+            return normalized;
+        }).catch((err) => {
+            propertiesCache.delete(memKey);
+            throw err;
+        });
+
+        propertiesCache.set(memKey, req);
+        return req;
     },
 
     getDiagrams: async () => {
@@ -394,6 +438,7 @@ export const api = {
         incomer: Record<string, string>;
         outgoing: Record<string, string>[];
         accessories: Record<string, string>[];
+        properties?: Record<string, string>[];
     }> => {
         const propsStr = stableStringify(properties);
         const cacheKey = CacheService.generateKey('initializeItem', { name, h: hashString(propsStr) });

@@ -162,9 +162,19 @@ export interface PlaceComponentArgs {
     snapToWall?: boolean;
     label?: string;
     wattage?: number;
+    /** Recommended AC cooling capacity in TR (from layout_suggest_ac_sizing). */
+    tonnage?: number;
+    /** Alias for tonnage (returned as recommendedTR by layout_suggest_ac_sizing). */
+    recommendedTR?: number;
     properties?: Record<string, string>;
     planId?: string;
 }
+
+export const ALLOWED_PLACE_KEYS: ReadonlySet<string> = new Set([
+    'type', 'roomId', 'x', 'y', 'wallTag', 'offsetRatio',
+    'doorTag', 'doorSide', 'anchor', 'rotation', 'snapToWall',
+    'label', 'wattage', 'tonnage', 'recommendedTR', 'properties', 'planId'
+]);
 
 export class LayoutAgentTools {
 
@@ -507,6 +517,16 @@ export class LayoutAgentTools {
      * ignored (reported back as rotationNote), so omit it.
      */
     placeComponent(args: PlaceComponentArgs): any {
+        if (!args || typeof args !== 'object' || Array.isArray(args)) {
+            return { error: 'Component placement arguments must be an object.' };
+        }
+        const unknownKeys = Object.keys(args).filter(k => !ALLOWED_PLACE_KEYS.has(k) && (args as any)[k] !== undefined);
+        if (unknownKeys.length > 0) {
+            return {
+                error: `Unknown key(s): ${unknownKeys.join(', ')}. Use only: ${[...ALLOWED_PLACE_KEYS].join(', ')}.`
+            };
+        }
+
         const plan = requirePlan(args.planId);
         if (isError(plan)) return plan;
 
@@ -685,6 +705,25 @@ export class LayoutAgentTools {
             : findRoomForPoint(position, plan.rooms);
         const resolvedRoom = roomMatch?.room;
 
+        const isAcType = args.type === 'ac_point' || args.type === 'split_ac' || args.type === 'window_ac' || args.type === 'cassette_ac';
+        let resolvedTr: number | undefined;
+        if (isAcType) {
+            const rawTr = Number(args.recommendedTR ?? args.tonnage ?? properties.recommendedTR ?? properties.tonnage);
+            if (Number.isFinite(rawTr) && rawTr > 0) {
+                resolvedTr = rawTr;
+            } else if (resolvedRoom) {
+                resolvedTr = calculateAcTonnageForRoom(resolvedRoom, ppm).recommendedTR;
+            }
+            if (resolvedTr !== undefined) {
+                properties.recommendedTR = String(resolvedTr);
+                properties.tonnage = String(resolvedTr);
+                if (typeof args.wattage !== 'number' && !properties.wattage) {
+                    const trWatts = resolvedTr <= 1.0 ? 1200 : resolvedTr <= 1.5 ? 1600 : resolvedTr <= 2.0 ? 2200 : Math.round(resolvedTr * 1050);
+                    properties.wattage = String(trWatts);
+                }
+            }
+        }
+
         // The agent has coordinate authority and may place by its own numbers
         // (image reading, inscribed-rectangle arithmetic). The safety net is
         // validation: a ceiling fan outside every detected room is never
@@ -733,6 +772,7 @@ export class LayoutAgentTools {
             roomId: resolvedRoom?.id || null,
             roomName: resolvedRoom?.name || null,
             snappedToWall: shouldSnap,
+            ...(resolvedTr !== undefined ? { recommendedTR: resolvedTr } : {}),
             ...(placementWarning ? { placementWarning } : {}),
             ...(rotationNote ? { rotationNote } : {}),
             ...(resolvedRoom
@@ -764,9 +804,13 @@ export class LayoutAgentTools {
         const failed: any[] = [];
 
         for (const spec of components) {
-            const result = this.placeComponent({ ...spec, planId: planId ?? plan.id });
+            if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+                failed.push({ item: spec, error: 'Each component spec must be an object.' });
+                continue;
+            }
+            const result = this.placeComponent({ ...spec, planId: spec.planId ?? planId ?? plan.id });
             if (isError(result)) {
-                failed.push({ type: spec.type, roomId: spec.roomId, error: result.error });
+                failed.push({ item: spec, type: spec.type, roomId: spec.roomId, error: result.error });
             } else {
                 placed.push({
                     id: result.id,
@@ -1314,7 +1358,7 @@ export class LayoutAgentTools {
      * write-back, so `sldItemId` stayed null and the layout components kept
      * showing up as unplaced forever.
      */
-    async buildSldFromLayout(args: { planId?: string; onProgress?: (msg: string) => void } = {}): Promise<any> {
+    async buildSldFromLayout(args: { planId?: string; autoWire?: boolean; onProgress?: (msg: string) => void } = {}): Promise<any> {
         const plan = requirePlan(args.planId);
         if (isError(plan)) return plan;
 
@@ -1354,7 +1398,8 @@ export class LayoutAgentTools {
         const existing = new Set([...onSheetIds, ...stillStagedIds]);
 
         const result = await syncEngine.syncLayoutToSld(plan, args.onProgress, {
-            existingSldItemIds: existing
+            existingSldItemIds: existing,
+            autoWire: Boolean(args.autoWire)
         });
 
         // Apply adopted + newly generated items & connectors in ONE undo snapshot

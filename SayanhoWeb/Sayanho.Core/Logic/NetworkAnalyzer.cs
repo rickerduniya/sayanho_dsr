@@ -1288,6 +1288,10 @@ namespace Sayanho.Core.Logic
                 return false;
 
             string name = item.Name ?? string.Empty;
+            if (name.Equals("Avg. 5A Switch Board", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
             if (name.Equals("Source", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("DB", StringComparison.OrdinalIgnoreCase) ||
                 name.Contains("Panel", StringComparison.OrdinalIgnoreCase) ||
@@ -1387,6 +1391,12 @@ namespace Sayanho.Core.Logic
                     val *= 1500.0;
 
                 watts = val;
+                return true;
+            }
+
+            if (string.Equals(item.Name, "Avg. 5A Switch Board", StringComparison.OrdinalIgnoreCase))
+            {
+                watts = 150.0;
                 return true;
             }
 
@@ -1586,13 +1596,8 @@ namespace Sayanho.Core.Logic
                 }
             }
 
-            // 4. Flag legacy WB PWD "Avg. 5A Switch Board" items
-            int legacySb = allItems.Count(i => i.Name == "Avg. 5A Switch Board");
-            if (legacySb > 0)
-            {
-                findings.Add($"[Migration] Found {legacySb} legacy 'Avg. 5A Switch Board' item(s); replace with CPWD DSR Ch.1 Point Wiring + 6A/16A modular switch boxes.");
-            }
-
+            // Avg. 5A Switch Board is an approved residential 6A socket point mapped to CPWD DSR Ch. 1 Point Wiring;
+            // no migration warning is emitted so auto-rating audits stay signal-focused.
             return findings;
         }
     }

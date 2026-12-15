@@ -81,7 +81,7 @@ Call Bell.in   ← PointSwitchBoard.outN
 Use the board **in the same room** as the load. Fill outputs `out1` upward, one
 load per output. A board has 9 outputs; a room needing more needs a second board.
 
-Loads never connect directly to an SPN DB.
+**Hard Rule**: Loads never connect directly to an SPN DB. Bathroom and kitchen `Exhaust Fan` fixtures always connect to their room's `Point Switch Board`, never directly to an `SPN DB`.
 
 ### 2. Point Switch Board → SPN DB
 
@@ -156,13 +156,16 @@ HTPN.in        ← Main Switch.out
 
 `connect_items` takes `materialType`:
 
-- `Wiring` — final circuits: board output to an end load.
-- `Cable` — feeders: Source→VTPN, VTPN→HTPN, HTPN→SPN DB, HTPN→AC/Geyser,
-  SPN DB→Point Switch Board, SPN DB→5A board.
-- `Earthing` — System (Neutral) and Body (Protective) earthing strips/wires (DSR Ch. 5: GI/Cu Strip or 6 SWG GI / 4.0 mm Cu wire). Auto-applied whenever connecting `earth_left`, `earth_right`, `earth_neutral`, `Earthing`, or `Earth Busbar` terminals.
+| `materialType` | Use For |
+|---|---|
+| `"Cable"` | `Source → VTPN`, `Source → HTPN`, `VTPN → HTPN`, `HTPN → SPN DB`, `HTPN → AC / Geyser / 16A Socket` (or `"Wiring"` for residential 4 sq.mm sub-main conduit wiring if requested) |
+| `"Wiring"` | `SPN DB → Point Switch Board`, `SPN DB → Avg. 5A Switch Board`, and `Point Switch Board → Lights / Fans / Exhaust Fans / Call Bell` |
+| `"Earthing"` | System (Neutral) and Body (Protective) earthing links (`earth_left`, `earth_right`, `earth_neutral`, `Earthing`, `Earth Busbar`; DSR Ch. 5) |
 
-If unsure, `Cable` for anything feeding a board, `Wiring` for anything feeding a
-fitting, `Earthing` for any earth/equipotential link.
+If unsure, `"Cable"` for upstream board/dedicated heavy-appliance feeders, `"Wiring"` for SPN-to-switchboard/socket sub-mains and final load circuits, and `"Earthing"` for any earth/equipotential link.
+
+### Removing wrong connectors safely
+When calling `delete_connector` (directly or inside `apply_sld_operations`), prefer endpoint tuple matching `{ sourceItemId, sourcePointKey, targetItemId }` so deletions are immune to array index shifts. If you pass `connectorIndex`, consecutive deletions in `apply_sld_operations` are automatically executed in descending order.
 
 ## Recommended execution order
 
