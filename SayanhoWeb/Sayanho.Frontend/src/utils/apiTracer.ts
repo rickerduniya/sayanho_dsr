@@ -37,6 +37,9 @@ const SENSITIVE_HEADERS = new Set([
 
 const maskSecret = (value: string): string => {
     const v = (value || '').toString();
+    if (v.startsWith('[redacted') || /^(Bearer|Basic|Token)\s+\[redacted/i.test(v)) {
+        return v;
+    }
     // Keep the scheme and a short tail so a reader can still tell two different
     // tokens apart without being able to use either.
     const bearer = v.match(/^(Bearer|Basic|Token)\s+(.*)$/i);
@@ -47,14 +50,41 @@ const maskSecret = (value: string): string => {
     return `[redacted${v.length > 4 ? `, …${v.slice(-4)}` : ''}]`;
 };
 
+const toPlainHeaders = (headers?: unknown): Record<string, string> | undefined => {
+    if (!headers) return undefined;
+    if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+        const out: Record<string, string> = {};
+        headers.forEach((v, k) => { out[k] = v; });
+        return out;
+    }
+    if (Array.isArray(headers)) {
+        const out: Record<string, string> = {};
+        for (const pair of headers) {
+            if (Array.isArray(pair) && pair.length >= 2) {
+                out[String(pair[0])] = String(pair[1]);
+            }
+        }
+        return out;
+    }
+    if (typeof (headers as any).toJSON === 'function') {
+        return (headers as any).toJSON();
+    }
+    if (typeof headers === 'object') {
+        return headers as Record<string, string>;
+    }
+    return undefined;
+};
+
 const redactHeaders = (headers?: Record<string, string>): Record<string, string> | undefined => {
-    if (!headers) return headers;
+    const plain = toPlainHeaders(headers);
+    if (!plain) return undefined;
 
     const out: Record<string, string> = {};
-    for (const [key, value] of Object.entries(headers)) {
+    for (const [key, value] of Object.entries(plain)) {
+        if (value === undefined || value === null) continue;
         out[key] = SENSITIVE_HEADERS.has(key.toLowerCase())
-            ? maskSecret(value as unknown as string)
-            : (value as unknown as string);
+            ? maskSecret(String(value))
+            : String(value);
     }
     return out;
 };
@@ -102,6 +132,11 @@ class ApiTracer {
     private traces: ApiTraceEntry[] = [];
     private maxTraces = 100; // Keep last 100 traces
     private listeners: (() => void)[] = [];
+    private seq = 0;
+
+    nextId(): number {
+        return ++this.seq;
+    }
 
     addTrace(trace: ApiTraceEntry) {
         this.traces.push(redactTrace(trace));
@@ -109,6 +144,22 @@ class ApiTracer {
         if (this.traces.length > this.maxTraces) {
             this.traces = this.traces.slice(-this.maxTraces);
         }
+        this.notifyListeners();
+    }
+
+    updateTrace(id: number, patch: Partial<ApiTraceEntry>) {
+        const idx = this.traces.findIndex(t => t.id === id);
+        if (idx === -1) return;
+
+        const next: ApiTraceEntry = { ...this.traces[idx], ...patch };
+        if (patch.url !== undefined) next.url = redactUrl(patch.url);
+        if (patch.requestParams !== undefined) next.requestParams = redactObject(patch.requestParams);
+        if (patch.requestHeaders !== undefined) next.requestHeaders = redactHeaders(patch.requestHeaders);
+        if (patch.responseHeaders !== undefined) next.responseHeaders = redactHeaders(patch.responseHeaders);
+        if (patch.requestBody !== undefined) next.requestBody = redactObject(patch.requestBody);
+        if (patch.responseBody !== undefined) next.responseBody = redactObject(patch.responseBody);
+
+        this.traces[idx] = next;
         this.notifyListeners();
     }
 
@@ -226,3 +277,93 @@ class ApiTracer {
 }
 
 export const apiTracer = new ApiTracer();
+
+const summarizeFetchBody = (body?: BodyInit | null): any => {
+    if (body === undefined || body === null) return undefined;
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+        const summary: Record<string, any> = {};
+        body.forEach((val, key) => {
+            if (typeof File !== 'undefined' && val instanceof File) {
+                summary[key] = `[File: ${val.name || 'unnamed'}, ${val.size} bytes, ${val.type || 'unknown'}]`;
+            } else if (typeof Blob !== 'undefined' && val instanceof Blob) {
+                summary[key] = `[Blob: ${val.size} bytes, ${val.type || 'unknown'}]`;
+            } else {
+                summary[key] = String(val);
+            }
+        });
+        return summary;
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        return `[Blob: ${body.size} bytes, ${body.type || 'unknown'}]`;
+    }
+    if (typeof body === 'string') {
+        try {
+            return JSON.parse(body);
+        } catch {
+            return body;
+        }
+    }
+    return '[Stream / Binary Body]';
+};
+
+/**
+ * `fetch` wrapper that records request/response metadata into `apiTracer`
+ * without consuming the caller's `Response` stream.
+ */
+export async function tracedFetch(url: string, options: RequestInit = {}): Promise<Response> {
+    const reqId = apiTracer.nextId();
+    const startTime = performance.now();
+    const method = (options.method || 'GET').toUpperCase();
+
+    apiTracer.addTrace({
+        id: reqId,
+        timestamp: new Date().toISOString(),
+        method,
+        url,
+        requestHeaders: options.headers as any,
+        requestBody: summarizeFetchBody(options.body)
+    });
+
+    try {
+        const response = await fetch(url, options);
+        const duration = Math.round(performance.now() - startTime);
+
+        let responseBody: any;
+        try {
+            const cloned = response.clone();
+            const contentType = response.headers.get('content-type') || '';
+            const text = await cloned.text();
+            if (text) {
+                if (contentType.includes('application/json')) {
+                    try {
+                        responseBody = JSON.parse(text);
+                    } catch {
+                        responseBody = text;
+                    }
+                } else {
+                    responseBody = text.length > 5000 ? `${text.slice(0, 5000)}…` : text;
+                }
+            }
+        } catch {
+            // Ignore clone/read issues on opaque or stream responses
+        }
+
+        apiTracer.updateTrace(reqId, {
+            duration,
+            responseStatus: response.status,
+            responseStatusText: response.statusText,
+            responseHeaders: response.headers as any,
+            responseBody,
+            ...(!response.ok ? { error: `HTTP ${response.status} ${response.statusText}` } : {})
+        });
+
+        return response;
+    } catch (error) {
+        const duration = Math.round(performance.now() - startTime);
+        apiTracer.updateTrace(reqId, {
+            duration,
+            error: error instanceof Error ? error.message : String(error)
+        });
+        throw error;
+    }
+}

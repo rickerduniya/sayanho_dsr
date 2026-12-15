@@ -29,7 +29,11 @@ import {
     Image as ImageIcon,
     ImageOff,
     Share2,
-    Copy
+    Copy,
+    SlidersHorizontal,
+    Pencil,
+    RotateCcw,
+    Save
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useStore } from '../store/useStore';
@@ -39,6 +43,12 @@ import { agentController, AgentSnapshot, AgentEvent } from '../agent/AgentContro
 import { useDiagramCallbacks } from '../hooks/useDiagramCallbacks';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
 import { collectPlanImages, describePlanImages } from '../agent/planImages';
+import {
+    AgentDesignPreferences,
+    DEFAULT_PRESET_GOALS,
+    buildAgentGoalWithPreferences,
+    hasCustomAgentPreferences
+} from '../agent/designPreferences';
 import {
     buildMarkdownReport,
     buildJsonReport,
@@ -52,31 +62,6 @@ interface AgentPanelProps {
     onClose: () => void;
     showToast: (message: string, type: 'success' | 'error' | 'info') => void;
 }
-
-/**
- * Ready-made goals.
- *
- * These are full-design requests phrased the way the workflow skill expects, so
- * the common case is one click rather than the user having to learn the phrasing.
- */
-const PRESET_GOALS = [
-    {
-        label: 'Design complete CPWD electrical system (Residential / Commercial)',
-        goal: 'Design the complete electrical installation for the loaded floor plan(s) per CPWD DSR 2025: classify all rooms cleanly, place luminaires (use layout_suggest_led_grid for commercial/office/conference/classroom/server rooms or wall lights for residential), prefer BEE BLDC or duty-specific fans (Ceiling/Exhaust/Wall/Pedestal), place 5A boards, HVAC (layout_suggest_ac_sizing) & geyser points, add point switch boards & distribution boards (SPN DB, HTPN, VTPN, or LT Panel/DG/UPS/APFC/Lifts if commercial), build and wire the SLD, run sld_auto_rate, validate everything, and finish with get_cpwd_estimate_summary. Follow electrical-design-workflow and cpwd-commercial-systems skills and pause for review at milestones.'
-    },
-    {
-        label: 'Place loads only (Lighting, Fans & HVAC)',
-        goal: 'Place only the electrical loads on the floor plan: light points (wall-mounted residential or lumen-grid LEDs via layout_suggest_led_grid), separated fans (BLDC/Ceiling, Exhaust on wet/kitchen boundary walls, Wall/Pedestal where needed), 5A socket boards, AC points (check tonnage with layout_suggest_ac_sizing), geyser points, and the call bell. Do not place distribution boards, point switch boards, or generate the SLD yet.'
-    },
-    {
-        label: 'Add boards, substation/standby & wire SLD',
-        goal: 'The loads are already placed on the floor plan. Add point switch boards, size and place distribution boards (SPN DB, HTPN, VTPN) plus any required commercial/standby panels (LT Cubical Panel, DG Set, UPS, APFC Panel) and the Source, then run layout_build_sld, wire everything cleanly, run sld_auto_rate, validate both views, and summarize the CPWD BOQ cost.'
-    },
-    {
-        label: 'Fire alarm (IS 2189), compliance QA & cost audit',
-        goal: 'Audit the current layout and SLD: check IS 2189 fire alarm coverage with layout_validate_fire_alarm (place missing FACP, smoke/heat detectors, MCP or hooter/strobe if fire alarm is incomplete), run layout_validate and validate_diagram, fix all reported errors, run sld_auto_rate if needed, and report the full CPWD DSR 2025 cost breakdown via get_cpwd_estimate_summary.'
-    }
-];
 
 const STATUS_LABEL: Record<AgentSnapshot['status'], string> = {
     idle: 'Idle',
@@ -105,7 +90,18 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
     const [snapshot, setSnapshot] = useState<AgentSnapshot>(() => agentController.getSnapshot());
     const [goal, setGoal] = useState('');
     const [showThoughts, setShowThoughts] = useState(true);
+    const [preferences, setPreferences] = useState<AgentDesignPreferences>(() => ApplicationSettings.getAgentDesignPreferences());
+    const [showPreferences, setShowPreferences] = useState(false);
+    const [customPresets, setCustomPresets] = useState<Record<string, string>>(() => ApplicationSettings.getAgentCustomPresets());
+    const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+    const [presetDraft, setPresetDraft] = useState('');
     const logScrollRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        setPreferences(ApplicationSettings.getAgentDesignPreferences());
+        setCustomPresets(ApplicationSettings.getAgentCustomPresets());
+    }, [isOpen]);
 
     // Share/export state
     const [shareMenuOpen, setShareMenuOpen] = useState(false);
@@ -258,11 +254,13 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
             return;
         }
 
+        const effectiveGoal = buildAgentGoalWithPreferences(trimmed, preferences);
+
         // The user should watch the plan being populated, not a schematic they
         // are not looking at yet.
         if (activeView !== 'layout') setActiveView('layout');
 
-        agentController.beginRun(`Goal: ${trimmed}`);
+        agentController.beginRun(`Goal: ${effectiveGoal}`);
 
         // Start each run from a clean conversation.
         //
@@ -294,12 +292,12 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
             // "could not attach the image" and then silently retried the whole
             // conversation without it — losing the real error and doubling the
             // token spend.
-            let message = trimmed;
+            let message = effectiveGoal;
             let images: string[] | undefined;
 
             try {
                 const planImages = await collectPlanImages(floorPlans, activeFloorPlanId, { annotate: true });
-                message = `${trimmed}\n\n---\n${describePlanImages(planImages)}`;
+                message = `${effectiveGoal}\n\n---\n${describePlanImages(planImages)}`;
 
                 if (planImages.images.length > 0) {
                     const totalKb = planImages.images.reduce((sum, i) => sum + i.approxKb, 0);
@@ -317,7 +315,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
                 // A missing image degrades the run; it must not abort it.
                 console.warn('[AgentPanel] Plan image capture failed', imageError);
                 agentController.note('Could not prepare the floor plan image; continuing with detected geometry only.');
-                message = trimmed;
+                message = effectiveGoal;
                 images = undefined;
             }
 
@@ -534,7 +532,7 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
 
             {/* Goal / presets — only before a run starts */}
             {!isBusy && (
-                <div className="custom-scrollbar max-h-[45vh] shrink-0 space-y-2 overflow-y-auto border-b px-4 py-3" style={{ borderColor: colors.border }}>
+                <div className={`custom-scrollbar ${showPreferences || editingPresetId ? 'max-h-[58vh]' : 'max-h-[45vh]'} shrink-0 space-y-2 overflow-y-auto border-b px-4 py-3`} style={{ borderColor: colors.border }}>
                     {/* Vision status. The agent reads room labels and checks the
                         detected walls from the drawing, so whether it can see one
                         is worth stating up front — as is the fact that it needs a
@@ -565,23 +563,276 @@ export const AgentPanel: React.FC<AgentPanelProps> = ({ isOpen, onClose, showToa
                         </div>
                     )}
 
-                    <p className="text-[10px] font-semibold uppercase tracking-wide opacity-50" style={{ color: colors.text }}>
-                        What should the agent do?
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide opacity-50" style={{ color: colors.text }}>
+                            What should the agent do?
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => setShowPreferences(v => !v)}
+                            className="flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                            style={{ borderColor: colors.border, color: colors.text }}
+                            title="Edit and save design preferences applied to prebuilt and custom runs"
+                        >
+                            <SlidersHorizontal size={11} className="text-blue-500" />
+                            <span>Preferences</span>
+                            {hasCustomAgentPreferences(preferences) && (
+                                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" title="Custom preferences active" />
+                            )}
+                        </button>
+                    </div>
+
+                    {showPreferences && (
+                        <div className="space-y-2 rounded-xl border p-2.5 text-[11px]" style={{ borderColor: colors.border, backgroundColor: 'rgba(59,130,246,0.04)' }}>
+                            <div className="grid grid-cols-2 gap-2">
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>Building Profile</span>
+                                    <select
+                                        value={preferences.buildingProfile}
+                                        onChange={e => setPreferences(p => ({ ...p, buildingProfile: e.target.value as AgentDesignPreferences['buildingProfile'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="auto">Auto-detect</option>
+                                        <option value="residential">Residential</option>
+                                        <option value="commercial">Commercial / CPWD</option>
+                                    </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>Ceiling Fans</span>
+                                    <select
+                                        value={preferences.preferredFanType}
+                                        onChange={e => setPreferences(p => ({ ...p, preferredFanType: e.target.value as AgentDesignPreferences['preferredFanType'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="bldc_ceiling_fan">BEE BLDC Fan</option>
+                                        <option value="ceiling_fan_point">Standard AC Fan</option>
+                                    </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>Residential Lights</span>
+                                    <select
+                                        value={preferences.residentialLighting}
+                                        onChange={e => setPreferences(p => ({ ...p, residentialLighting: e.target.value as AgentDesignPreferences['residentialLighting'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="mixed">Mixed (Tube + Bulb)</option>
+                                        <option value="tube_light">Prefer Tube Light</option>
+                                        <option value="bulb">Prefer Bulb</option>
+                                    </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>Commercial LED Grid</span>
+                                    <select
+                                        value={preferences.commercialFixture}
+                                        onChange={e => setPreferences(p => ({ ...p, commercialFixture: e.target.value as AgentDesignPreferences['commercialFixture'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="led_panel_2x2">2x2 LED Panel</option>
+                                        <option value="led_batten_4ft">4ft LED Batten</option>
+                                        <option value="led_downlight">LED Downlight</option>
+                                    </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>5A Socket Routing</span>
+                                    <select
+                                        value={preferences.socketRouting}
+                                        onChange={e => setPreferences(p => ({ ...p, socketRouting: e.target.value as AgentDesignPreferences['socketRouting'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="spn_first_psb_fallback">SPN first, PSB fallback</option>
+                                        <option value="always_spn">Always SPN DB way</option>
+                                        <option value="prefer_psb">Prefer PSB internal bar</option>
+                                    </select>
+                                </label>
+                                <label className="space-y-0.5">
+                                    <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>HVAC / AC Type</span>
+                                    <select
+                                        value={preferences.preferredAcType}
+                                        onChange={e => setPreferences(p => ({ ...p, preferredAcType: e.target.value as AgentDesignPreferences['preferredAcType'] }))}
+                                        className="w-full rounded-md border bg-transparent px-1.5 py-1 text-[11px] focus:outline-none"
+                                        style={{ borderColor: colors.border, color: colors.text, backgroundColor: colors.panelBackground }}
+                                    >
+                                        <option value="auto">Auto (sizing tool)</option>
+                                        <option value="ac_point">AC Point</option>
+                                        <option value="split_ac">Split AC</option>
+                                    </select>
+                                </label>
+                            </div>
+
+                            <div className="space-y-1 pt-0.5">
+                                <label className="flex cursor-pointer items-center gap-2 text-[11px]" style={{ color: colors.text }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={preferences.pauseAtMilestones}
+                                        onChange={e => setPreferences(p => ({ ...p, pauseAtMilestones: e.target.checked }))}
+                                    />
+                                    <span>Pause for review at milestones</span>
+                                </label>
+                                <label className="flex cursor-pointer items-center gap-2 text-[11px]" style={{ color: colors.text }}>
+                                    <input
+                                        type="checkbox"
+                                        checked={preferences.includeEstimateSummary}
+                                        onChange={e => setPreferences(p => ({ ...p, includeEstimateSummary: e.target.checked }))}
+                                    />
+                                    <span>Include CPWD BOQ estimate summary</span>
+                                </label>
+                            </div>
+
+                            <label className="block space-y-0.5">
+                                <span className="block text-[10px] opacity-65" style={{ color: colors.text }}>Custom rules / preferences</span>
+                                <textarea
+                                    value={preferences.customNotes}
+                                    onChange={e => setPreferences(p => ({ ...p, customNotes: e.target.value }))}
+                                    onKeyDown={e => e.stopPropagation()}
+                                    rows={2}
+                                    placeholder="e.g. Use Havells FRLS cables, place 16A socket near kitchen hob, no AC in guest bedroom…"
+                                    className="w-full resize-none rounded-md border bg-transparent px-2 py-1 text-[11px] focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                    style={{ borderColor: colors.border, color: colors.text }}
+                                />
+                            </label>
+
+                            <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const defaults = ApplicationSettings.resetAgentDesignPreferences();
+                                        setPreferences(defaults);
+                                        showToast('Design preferences reset to defaults.', 'info');
+                                    }}
+                                    className="flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                    style={{ borderColor: colors.border, color: colors.text }}
+                                >
+                                    <RotateCcw size={11} /> Reset
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        ApplicationSettings.saveAgentDesignPreferences(preferences);
+                                        showToast('Design preferences saved.', 'success');
+                                    }}
+                                    className="flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-blue-700"
+                                >
+                                    <Save size={11} /> Save Preferences
+                                </button>
+                            </div>
+                        </div>
+                    )}
 
                     <div className="space-y-1.5">
-                        {PRESET_GOALS.map(preset => (
-                            <button
-                                key={preset.label}
-                                onClick={() => runAgent(preset.goal)}
-                                disabled={preflight.blockers.length > 0}
-                                className="flex w-full items-center gap-2.5 rounded-xl border px-3 py-3 min-h-[46px] text-left text-xs font-medium transition-all active:scale-98 hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/5"
-                                style={{ borderColor: colors.border, color: colors.text }}
-                            >
-                                <Play size={14} className="shrink-0 text-blue-500" />
-                                <span>{preset.label}</span>
-                            </button>
-                        ))}
+                        {DEFAULT_PRESET_GOALS.map(preset => {
+                            const savedGoal = customPresets[preset.id] ?? preset.goal;
+                            const isCustomized = typeof customPresets[preset.id] === 'string' && customPresets[preset.id].trim() !== preset.goal.trim();
+                            const isEditing = editingPresetId === preset.id;
+
+                            return (
+                                <div key={preset.id} className="space-y-1">
+                                    <div className="flex items-stretch gap-1">
+                                        <button
+                                            type="button"
+                                            onClick={() => runAgent(savedGoal)}
+                                            disabled={preflight.blockers.length > 0}
+                                            className="flex flex-1 items-center gap-2.5 rounded-xl border px-3 py-2.5 min-h-[44px] text-left text-xs font-medium transition-all active:scale-98 hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:bg-white/5"
+                                            style={{ borderColor: colors.border, color: colors.text }}
+                                            title={savedGoal}
+                                        >
+                                            <Play size={14} className="shrink-0 text-blue-500" />
+                                            <span className="flex-1">{preset.label}</span>
+                                            {isCustomized && (
+                                                <span className="shrink-0 rounded bg-blue-500/15 px-1.5 py-0.5 text-[9px] font-semibold text-blue-500">
+                                                    Edited
+                                                </span>
+                                            )}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                if (isEditing) {
+                                                    setEditingPresetId(null);
+                                                } else {
+                                                    setEditingPresetId(preset.id);
+                                                    setPresetDraft(savedGoal);
+                                                }
+                                            }}
+                                            className="flex items-center justify-center rounded-xl border px-2.5 transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                            style={{ borderColor: colors.border, color: colors.text }}
+                                            title="Edit and save this preset prompt"
+                                            aria-label={`Edit ${preset.label}`}
+                                        >
+                                            <Pencil size={13} className={isEditing ? 'text-blue-500' : 'opacity-70'} />
+                                        </button>
+                                    </div>
+
+                                    {isEditing && (
+                                        <div className="space-y-1.5 rounded-xl border p-2.5" style={{ borderColor: colors.border, backgroundColor: 'rgba(148,163,184,0.06)' }}>
+                                            <textarea
+                                                value={presetDraft}
+                                                onChange={e => setPresetDraft(e.target.value)}
+                                                onKeyDown={e => e.stopPropagation()}
+                                                rows={5}
+                                                className="custom-scrollbar w-full resize-y rounded-lg border bg-transparent px-2 py-1.5 text-[11px] leading-relaxed focus:outline-none focus:ring-1 focus:ring-blue-500"
+                                                style={{ borderColor: colors.border, color: colors.text }}
+                                            />
+                                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                                                {(isCustomized || presetDraft.trim() !== preset.goal.trim()) && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            ApplicationSettings.resetAgentCustomPreset(preset.id);
+                                                            setCustomPresets(ApplicationSettings.getAgentCustomPresets());
+                                                            setPresetDraft(preset.goal);
+                                                            showToast('Preset prompt reset to default.', 'info');
+                                                        }}
+                                                        className="flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                                        style={{ borderColor: colors.border, color: colors.text }}
+                                                    >
+                                                        <RotateCcw size={10} /> Reset
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setGoal(presetDraft);
+                                                        setEditingPresetId(null);
+                                                    }}
+                                                    className="rounded-md border px-2 py-1 text-[10px] font-medium transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                                                    style={{ borderColor: colors.border, color: colors.text }}
+                                                >
+                                                    Use in box
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const nextGoal = presetDraft.trim();
+                                                        if (!nextGoal) return;
+                                                        ApplicationSettings.saveAgentCustomPreset(preset.id, nextGoal);
+                                                        setCustomPresets(ApplicationSettings.getAgentCustomPresets());
+                                                        setEditingPresetId(null);
+                                                        showToast('Preset prompt saved.', 'success');
+                                                    }}
+                                                    disabled={!presetDraft.trim()}
+                                                    className="flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-blue-700 disabled:opacity-40"
+                                                >
+                                                    <Save size={10} /> Save
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => runAgent(presetDraft)}
+                                                    disabled={!presetDraft.trim() || preflight.blockers.length > 0}
+                                                    className="flex items-center gap-1 rounded-md bg-green-600 px-2.5 py-1 text-[10px] font-medium text-white transition-colors hover:bg-green-700 disabled:opacity-40"
+                                                >
+                                                    <Play size={10} /> Run
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
 
                     <div className="flex items-end gap-2 pt-1">

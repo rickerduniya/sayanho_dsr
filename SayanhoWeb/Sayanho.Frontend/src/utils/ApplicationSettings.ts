@@ -1,3 +1,8 @@
+import {
+    AgentDesignPreferences,
+    DEFAULT_AGENT_DESIGN_PREFERENCES
+} from '../agent/designPreferences';
+
 const SETTINGS_KEY = 'sayanho_app_settings';
 
 export interface AppSettings {
@@ -18,6 +23,8 @@ export interface AppSettings {
     showEarthing: boolean;
     connectorSpecTextFontSize: number;
     sldDownstreamGapFactor: number;
+    agentDesignPreferences?: AgentDesignPreferences;
+    agentCustomPresets?: Record<string, string>;
     aiSettings: {
         provider: 'gemini' | 'groq' | 'openrouter' | 'mistral' | 'bai' | 'orcarouter' | 'zai';
         geminiApiKey: string;
@@ -198,6 +205,13 @@ export class ApplicationSettings {
                         ...DEFAULT_SETTINGS.diversificationFactors,
                         ...(parsed.diversificationFactors || {})
                     },
+                    agentDesignPreferences: {
+                        ...DEFAULT_AGENT_DESIGN_PREFERENCES,
+                        ...(parsed.agentDesignPreferences || {})
+                    },
+                    agentCustomPresets: {
+                        ...(parsed.agentCustomPresets || {})
+                    },
                     aiSettings: {
                         ...DEFAULT_SETTINGS.aiSettings,
                         ...(parsed.aiSettings || {})
@@ -373,6 +387,39 @@ export class ApplicationSettings {
             baseUrl: '',
             ...common
         };
+    }
+
+    static getAgentDesignPreferences(): AgentDesignPreferences {
+        return {
+            ...DEFAULT_AGENT_DESIGN_PREFERENCES,
+            ...(this.load().agentDesignPreferences || {})
+        };
+    }
+
+    static saveAgentDesignPreferences(prefs: AgentDesignPreferences): void {
+        this.update({ agentDesignPreferences: { ...DEFAULT_AGENT_DESIGN_PREFERENCES, ...prefs } });
+    }
+
+    static resetAgentDesignPreferences(): AgentDesignPreferences {
+        const defaults = { ...DEFAULT_AGENT_DESIGN_PREFERENCES };
+        this.update({ agentDesignPreferences: defaults });
+        return defaults;
+    }
+
+    static getAgentCustomPresets(): Record<string, string> {
+        return { ...(this.load().agentCustomPresets || {}) };
+    }
+
+    static saveAgentCustomPreset(presetId: string, goal: string): void {
+        const current = this.getAgentCustomPresets();
+        current[presetId] = goal;
+        this.update({ agentCustomPresets: current });
+    }
+
+    static resetAgentCustomPreset(presetId: string): void {
+        const current = this.getAgentCustomPresets();
+        delete current[presetId];
+        this.update({ agentCustomPresets: current });
     }
 }
 

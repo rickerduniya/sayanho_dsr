@@ -8,9 +8,10 @@ import { CacheService } from './CacheService';
 import { API_URL, AUTH_TOKEN_KEY } from '../config/api';
 import { serverWake } from './serverWakeService';
 
-// Debug logging for API (development only)
+// Debug console logging for API (development only).
+// Network Monitor tracing via apiTracer stays enabled in all builds (credentials
+// are redacted inside apiTracer before storage).
 const DEBUG = import.meta.env.DEV;
-let __reqId = 0;
 
 /**
  * Is this request going to our own backend?
@@ -92,89 +93,92 @@ axios.interceptors.response.use(
     }
 );
 
-if (DEBUG) {
-    axios.interceptors.request.use((config) => {
-        const rid = ++__reqId;
-        const startTime = performance.now();
-        (config as any).metadata = { start: startTime, rid };
-        const method = (config.method || 'GET').toUpperCase();
-        const url = config.url || '';
-        const tracePayload = (config as any).tracePayload; // Check for uncompressed payload for tracing
-        const body = config.data;
-        const size = body instanceof Blob
-            ? `blob(${body.size})`
-            : (typeof body === 'string' ? `${body.length} chars` : (body ? 'json' : ''));
+axios.interceptors.request.use((config) => {
+    const rid = apiTracer.nextId();
+    const startTime = performance.now();
+    (config as any).metadata = { start: startTime, rid };
+    const method = (config.method || 'GET').toUpperCase();
+    const url = config.url || '';
+    const tracePayload = (config as any).tracePayload; // Check for uncompressed payload for tracing
+    const body = config.data;
+    const size = body instanceof Blob
+        ? `blob(${body.size})`
+        : (typeof body === 'string' ? `${body.length} chars` : (body ? 'json' : ''));
+    if (DEBUG) {
         console.log(`[API][REQ ${rid}] ${method} ${url}`, { params: config.params, size, body: body instanceof Blob ? undefined : body });
+    }
 
-        // Add trace entry for request
-        apiTracer.addTrace({
-            id: rid,
-            timestamp: new Date().toISOString(),
-            method,
-            url,
-            requestHeaders: config.headers as Record<string, string>,
-            requestBody: tracePayload || (body instanceof Blob ? `[Blob: ${body.size} bytes]` : body),
-            requestParams: config.params
-        });
-
-        return config;
+    // Add trace entry for request
+    apiTracer.addTrace({
+        id: rid,
+        timestamp: new Date().toISOString(),
+        method,
+        url,
+        requestHeaders: config.headers as Record<string, string>,
+        requestBody: tracePayload || (body instanceof Blob ? `[Blob: ${body.size} bytes]` : body),
+        requestParams: config.params
     });
-    axios.interceptors.response.use(
-        (response) => {
-            const meta = (response.config as any).metadata || { start: performance.now(), rid: '?' };
-            const dur = Math.round(performance.now() - meta.start);
-            const rid = meta.rid;
-            const isBlob = response.request?.responseType === 'blob' || response.data instanceof Blob;
+
+    return config;
+});
+
+axios.interceptors.response.use(
+    (response) => {
+        const meta = (response.config as any).metadata || { start: performance.now(), rid: null };
+        const dur = Math.round(performance.now() - meta.start);
+        const rid = meta.rid;
+        const isBlob = response.request?.responseType === 'blob' || response.data instanceof Blob;
+        if (DEBUG) {
             console.log(`[API][RES ${rid}] ${response.status} ${response.statusText} in ${dur}ms`, {
                 url: response.config.url,
                 data: isBlob ? `blob(${(response.data as Blob)?.size ?? '?'} bytes)` : response.data
             });
+        }
 
-            // Update trace entry with response
-            const traces = apiTracer.getTraces();
-            const traceEntry = traces.find(t => t.id === rid);
-            if (traceEntry) {
-                traceEntry.duration = dur;
-                traceEntry.responseStatus = response.status;
-                traceEntry.responseStatusText = response.statusText;
-                traceEntry.responseHeaders = response.headers as Record<string, string>;
-                traceEntry.responseBody = isBlob
+        if (typeof rid === 'number') {
+            apiTracer.updateTrace(rid, {
+                duration: dur,
+                responseStatus: response.status,
+                responseStatusText: response.statusText,
+                responseHeaders: response.headers as Record<string, string>,
+                responseBody: isBlob
                     ? `[Blob: ${(response.data as Blob)?.size ?? '?'} bytes, type: ${(response.data as Blob)?.type ?? 'unknown'}]`
-                    : response.data;
-            }
+                    : response.data
+            });
+        }
 
-            return response;
-        },
-        (error) => {
-            const cfg = error.config || {};
-            const meta = (cfg as any).metadata || { start: performance.now(), rid: '?' };
-            const dur = Math.round(performance.now() - meta.start);
-            const rid = meta.rid;
+        return response;
+    },
+    (error) => {
+        const cfg = error.config || {};
+        const meta = (cfg as any).metadata || { start: performance.now(), rid: null };
+        const dur = Math.round(performance.now() - meta.start);
+        const rid = meta.rid;
+        if (DEBUG) {
             console.warn(`[API][ERR ${rid}] in ${dur}ms`, {
                 url: cfg.url,
                 method: cfg.method,
                 message: error.message,
                 status: error.response?.status
             });
-
-            // Update trace entry with error
-            const traces = apiTracer.getTraces();
-            const traceEntry = traces.find(t => t.id === rid);
-            if (traceEntry) {
-                traceEntry.duration = dur;
-                traceEntry.error = error.message;
-                if (error.response) {
-                    traceEntry.responseStatus = error.response.status;
-                    traceEntry.responseStatusText = error.response.statusText;
-                    traceEntry.responseHeaders = error.response.headers as Record<string, string>;
-                    traceEntry.responseBody = error.response.data;
-                }
-            }
-
-            return Promise.reject(error);
         }
-    );
-}
+
+        if (typeof rid === 'number') {
+            apiTracer.updateTrace(rid, {
+                duration: dur,
+                error: error.message,
+                ...(error.response ? {
+                    responseStatus: error.response.status,
+                    responseStatusText: error.response.statusText,
+                    responseHeaders: error.response.headers as Record<string, string>,
+                    responseBody: error.response.data
+                } : {})
+            });
+        }
+
+        return Promise.reject(error);
+    }
+);
 
 const stableStringify = (value: any): string => {
     if (value === null || value === undefined) return String(value);

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { apiTracer, ApiTraceEntry } from '../utils/apiTracer';
-import { X, Trash2, RefreshCw, ChevronRight, ChevronDown, Download } from 'lucide-react';
+import { X, Trash2, RefreshCw, Download, Copy, Check } from 'lucide-react';
 
 interface NetworkMonitorProps {
     onClose: () => void;
@@ -11,6 +11,7 @@ export const NetworkMonitor: React.FC<NetworkMonitorProps> = ({ onClose }) => {
     const { colors, theme } = useTheme();
     const [traces, setTraces] = useState<ApiTraceEntry[]>([]);
     const [selectedTraceId, setSelectedTraceId] = useState<number | null>(null);
+    const [copied, setCopied] = useState(false);
 
     // Initial load and subscription
     useEffect(() => {
@@ -30,6 +31,16 @@ export const NetworkMonitor: React.FC<NetworkMonitorProps> = ({ onClose }) => {
     const handleClear = () => {
         apiTracer.clearTraces();
         setSelectedTraceId(null);
+    };
+
+    const handleCopy = async () => {
+        try {
+            await apiTracer.copyToClipboard();
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1800);
+        } catch {
+            // Clipboard unavailable
+        }
     };
 
     const handleDownload = () => {
@@ -128,6 +139,9 @@ export const NetworkMonitor: React.FC<NetworkMonitorProps> = ({ onClose }) => {
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
+                    <button onClick={handleCopy} className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-gray-500" title="Copy Formatted Logs">
+                        {copied ? <Check size={16} className="text-green-500" /> : <Copy size={16} color={colors.text} />}
+                    </button>
                     <button onClick={handleDownload} className="p-1.5 hover:bg-gray-100 dark:hover:bg-slate-800 rounded text-gray-500" title="Download Logs">
                         <Download size={16} color={colors.text} />
                     </button>
@@ -164,7 +178,7 @@ export const NetworkMonitor: React.FC<NetworkMonitorProps> = ({ onClose }) => {
                                     </div>
                                     <div className="flex items-center gap-2 mt-1 text-xs opacity-60">
                                         <span>{new Date(trace.timestamp).toLocaleTimeString()}</span>
-                                        {trace.duration && <span>{trace.duration}ms</span>}
+                                        {trace.duration !== undefined && <span>{trace.duration}ms</span>}
                                     </div>
                                 </div>
                                 <div className="mt-0.5">

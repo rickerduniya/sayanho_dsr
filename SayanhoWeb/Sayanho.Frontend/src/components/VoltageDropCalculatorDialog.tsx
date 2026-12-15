@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useTheme } from '../context/ThemeContext';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
+import { tracedFetch } from '../utils/apiTracer';
 
 const API_URL = import.meta.env.VITE_API_URL;
 
@@ -54,7 +55,7 @@ export const VoltageDropCalculatorDialog: React.FC<VoltageDropCalculatorDialogPr
             // Default voltage based on phase
             const voltage = phaseType === 'three' ? 415 : supplyVoltage;
 
-            const response = await fetch(`${API_URL}/tools/voltage-drop`, {
+            const response = await tracedFetch(`${API_URL}/tools/voltage-drop`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

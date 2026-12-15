@@ -2,6 +2,7 @@ import { Wall, Door, LayoutWindow, Room, Point, FloorPlan, OcrResult, OcrItem, R
 import { generateLayoutId, snapToWall } from '../utils/LayoutDrawingTools';
 import { stitchWalls } from '../utils/WallStitching';
 import { detectionWake, HF_SPACE_ROOT } from './detectionWakeService';
+import { tracedFetch } from '../utils/apiTracer';
 
 const API_URL = `${HF_SPACE_ROOT}/predict`;
 
@@ -888,7 +889,7 @@ async function fetchWithRetry(url: string, options: RequestInit, retries = 3, ti
         const attemptTimeout = setTimeout(() => attemptController.abort(), Math.min(45000, remaining));
 
         try {
-            const response = await fetch(url, { ...options, signal: attemptController.signal });
+            const response = await tracedFetch(url, { ...options, signal: attemptController.signal });
 
             // Transient errors (Space waking up / gateway issues)
             if (response.status === 502 || response.status === 503 || response.status === 504) {
