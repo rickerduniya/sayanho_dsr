@@ -14,7 +14,7 @@
 // deterministic, so a given floor plan always yields the same candidates.
 
 import { Point } from '../types';
-import { FloorPlan, Room, Wall, LayoutComponent } from '../types/layout';
+import { FloorPlan, Room, Wall, Door, LayoutComponent } from '../types/layout';
 import { calculateRoomArea, getRoomCentroid, isPointInRoom, closestPointOnWall } from './LayoutDrawingTools';
 import { getScaledComponentSize } from './LayoutComponentDefinitions';
 
@@ -1572,6 +1572,49 @@ export interface ResolvedTagPlacement {
  * Resolve a visually chosen wall tag (e.g. "W3") + fractional offset (0.0..1.0)
  * into an exact point on that wall (clamped away from corners).
  */
+/**
+ * Return rooms that genuinely border a given wall segment (filtering out
+ * tiny corner touches < min(35 px, 40% of wall length), with a raw overlap fallback).
+ */
+export function getRoomsBorderingWall(plan: FloorPlan, wall: Wall): Room[] {
+    const wallLen = Math.hypot(wall.endPoint.x - wall.startPoint.x, wall.endPoint.y - wall.startPoint.y);
+    const minOverlap = Math.min(35, wallLen * 0.4);
+    const strong: Room[] = [];
+    const fallback: Room[] = [];
+    for (const r of plan.rooms) {
+        const segs = getRoomWallSegments(r, [wall]);
+        if (segs.length === 0) continue;
+        fallback.push(r);
+        if (segs.some(s => s.length >= minOverlap)) {
+            strong.push(r);
+        }
+    }
+    return strong.length > 0 ? strong : fallback;
+}
+
+/**
+ * Return rooms adjacent to a given door within tolerance (px).
+ */
+export function getRoomsBorderingDoor(plan: FloorPlan, door: Door, tolerance = 65): Room[] {
+    return plan.rooms.filter(r => distanceToPolygonEdge(door.position, r.polygon) <= tolerance);
+}
+
+/**
+ * Resolve a room reference by exact id, id prefix, or visual R1..Rn tag.
+ */
+export function resolveRoomRef(plan: FloorPlan, roomRef: string): Room | undefined {
+    const trimmed = roomRef.trim();
+    if (!trimmed) return undefined;
+    const exact = plan.rooms.find(r => r.id === trimmed);
+    if (exact) return exact;
+    if (trimmed.length >= 4) {
+        const prefix = plan.rooms.find(r => r.id.startsWith(trimmed));
+        if (prefix) return prefix;
+    }
+    const taggedId = buildPlanTagMaps(plan).tagToRoomId.get(trimmed.toUpperCase());
+    return taggedId ? plan.rooms.find(r => r.id === taggedId) : undefined;
+}
+
 export function resolveWallTagPosition(
     plan: FloorPlan,
     wallTag: string,

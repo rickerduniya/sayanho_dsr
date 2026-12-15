@@ -1757,7 +1757,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                         const tagged = await captureSinglePlanPreview(plan, { includeTags: true, annotate: true });
                         if (tagged) {
                             this.pendingPreviewImage = {
-                                caption: 'Tagged Working Plan attached: walls are labeled W1..Wn (>=0.6 m), doors D1..Dn, with your committed room names. Use these visual tags when choosing walls and doors.',
+                                caption: 'Tagged Working Plan attached: walls are labeled W1..Wn (>=0.6 m), doors D1..Dn, and rooms R1..Rn. When placing via wallTag or doorTag, ALWAYS include each item\'s "roomId" ("room_...") alongside "wallTag"/"doorTag" (for doorSide "outside_*", pass the roomId being exited).',
                                 dataUri: tagged.dataUri
                             };
                         }

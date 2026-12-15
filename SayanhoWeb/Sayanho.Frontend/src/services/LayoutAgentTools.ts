@@ -48,6 +48,9 @@ import {
     getRoomWallSegments,
     isWallSegmentExternal,
     buildPlanTagMaps,
+    getRoomsBorderingWall,
+    getRoomsBorderingDoor,
+    resolveRoomRef,
     getWallMountCandidates,
     getExternalWallMountCandidates,
     getRoomDoorAdjacencies,
@@ -601,15 +604,42 @@ export class LayoutAgentTools {
         let pinnedWall: Wall | undefined;
         let faceOutsideRoom = false;
         let externalWallWarning: string | undefined;
-        const room = args.roomId ? plan.rooms.find(r => r.id === args.roomId || r.id.startsWith(args.roomId!)) : undefined;
+        let room = args.roomId ? resolveRoomRef(plan, args.roomId) : undefined;
 
         if (args.roomId && !room) {
             return { error: `Room not found: ${args.roomId}` };
         }
-        if ((args.wallTag || args.doorTag) && plan.rooms.length > 0 && !room) {
-            return {
-                error: 'roomId is required when placing with wallTag or doorTag so shared walls and doors disambiguate cleanly (for doorSide outside_*, pass the room being exited).'
-            };
+
+        if (!room && plan.rooms.length > 0 && args.wallTag) {
+            const tags = buildPlanTagMaps(plan);
+            const normalizedTag = args.wallTag.trim().toUpperCase();
+            const wallId = tags.tagToWallId.get(normalizedTag);
+            const wall = wallId ? plan.walls.find(w => w.id === wallId) : undefined;
+            if (wall) {
+                const candidates = getRoomsBorderingWall(plan, wall);
+                if (candidates.length === 1) {
+                    room = candidates[0];
+                } else if (candidates.length > 1) {
+                    return {
+                        error: `Wall "${normalizedTag}" borders multiple rooms: ${candidates.map(r => `"${r.name || r.id}" (roomId: "${r.id}")`).join(', ')}. Pass one of these roomId values on this item.`
+                    };
+                }
+            }
+        } else if (!room && plan.rooms.length > 0 && args.doorTag) {
+            const tags = buildPlanTagMaps(plan);
+            const normalizedTag = args.doorTag.trim().toUpperCase();
+            const doorId = tags.tagToDoorId.get(normalizedTag);
+            const door = doorId ? plan.doors.find(d => d.id === doorId) : undefined;
+            if (door) {
+                const candidates = getRoomsBorderingDoor(plan, door);
+                if (candidates.length === 1) {
+                    room = candidates[0];
+                } else if (candidates.length > 1) {
+                    return {
+                        error: `Door "${normalizedTag}" sits between multiple rooms: ${candidates.map(r => `"${r.name || r.id}" (roomId: "${r.id}")`).join(', ')}. Pass roomId on this item (for doorSide outside_*, pass the room being exited).`
+                    };
+                }
+            }
         }
 
         if (args.wallTag) {

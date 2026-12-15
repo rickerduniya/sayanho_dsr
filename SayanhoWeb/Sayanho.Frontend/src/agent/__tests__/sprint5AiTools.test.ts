@@ -320,29 +320,60 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         };
         useLayoutStore.setState({ floorPlans: [multiPlan], activeFloorPlanId: multiPlan.id });
 
-        // Missing roomId when wallTag is supplied must fail
-        const noRoomRes = layoutAgentTools.placeComponent({
-            type: 'exhaust_fan',
-            wallTag: 'W1',
-            offsetRatio: 0.5
-        });
-        expect(noRoomRes.error).toContain('roomId is required');
-
-        // Placing split_ac or exhaust_fan on internal partition wall (w_part_south) must fail when external walls exist
-        const partWall = layoutAgentTools.placeComponent({
-            type: 'split_ac',
-            roomId: 'bath_1',
-            wallTag: 'W4', // let's verify exact tag dynamically from buildPlanTagMaps-compatible geometry
-            offsetRatio: 0.5
-        });
-        expect(partWall.error).toBeDefined();
-
         const geom = layoutAgentTools.getPlanGeometry(multiPlan.id);
         const bathGeom = geom.rooms.find((r: any) => r.roomId === 'bath_1');
         const internalBathWall = bathGeom.walls.find((w: any) => !w.isExternal);
         const extBathWall = bathGeom.walls.find((w: any) => w.isExternal);
         expect(internalBathWall).toBeDefined();
         expect(extBathWall).toBeDefined();
+
+        // Missing roomId on an unambiguous exterior wall auto-infers the sole bordering room
+        const inferredWallRes = layoutAgentTools.placeComponent({
+            type: 'bulb',
+            wallTag: extBathWall.tag,
+            offsetRatio: 0.25
+        });
+        expect(inferredWallRes.error).toBeUndefined();
+        expect(inferredWallRes.roomId).toBe('bath_1');
+
+        // Missing roomId on a shared wall must fail with explicit bordering roomId choices
+        const sharedWallNoRoom = layoutAgentTools.placeComponent({
+            type: 'tube_light',
+            wallTag: internalBathWall.tag,
+            offsetRatio: 0.5
+        });
+        expect(sharedWallNoRoom.error).toContain('borders multiple rooms');
+        expect(sharedWallNoRoom.error).toContain('bath_1');
+        expect(sharedWallNoRoom.error).toContain('living_1');
+
+        // Missing roomId on an interior door between rooms must fail with explicit roomId choices
+        const sharedDoorNoRoom = layoutAgentTools.placeComponent({
+            type: 'point_switch_board',
+            doorTag: bathGeom.doors[0].tag,
+            doorSide: 'outside_latch'
+        });
+        expect(sharedDoorNoRoom.error).toContain('sits between multiple rooms');
+        expect(sharedDoorNoRoom.error).toContain('bath_1');
+        expect(sharedDoorNoRoom.error).toContain('living_1');
+
+        // Visual room tag R# also resolves cleanly to the canonical roomId
+        const rTagRes = layoutAgentTools.placeComponent({
+            type: 'geyser_point',
+            roomId: bathGeom.tag,
+            wallTag: extBathWall.tag,
+            offsetRatio: 0.75
+        });
+        expect(rTagRes.error).toBeUndefined();
+        expect(rTagRes.roomId).toBe('bath_1');
+
+        // Placing split_ac or exhaust_fan on internal partition wall (w_part_south) must fail when external walls exist
+        const partWall = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'bath_1',
+            wallTag: internalBathWall.tag,
+            offsetRatio: 0.5
+        });
+        expect(partWall.error).toBeDefined();
 
         const rejectedPartition = layoutAgentTools.placeComponent({
             type: 'exhaust_fan',

@@ -101,6 +101,13 @@ export function extractToolErrorSignature(toolName: string, result: any): { sign
     if (compact.startsWith('Unknown key(s):')) {
         return { signature: `${toolName}::unknown_keys`, rawError: compact };
     }
+    if (
+        compact.includes('borders multiple rooms:') ||
+        compact.includes('sits between multiple rooms:') ||
+        compact.includes('roomId is required')
+    ) {
+        return { signature: `${toolName}::missing_room_id`, rawError: compact };
+    }
     return {
         signature: `${toolName}::${compact.slice(0, 140)}`,
         rawError: compact
@@ -114,6 +121,9 @@ function buildRepeatedFailureNudge(toolName: string, signature: string, rawError
             return `[SYSTEM] Your last 2 calls to ${toolName} failed with the same schema error (${shortErr}). Rewrite the JSON from scratch using only valid keys (type, roomId, wallTag, offsetRatio, label — or x, y for ceiling fittings) — do not reuse keys from failed attempts, and keep each batch to one placement mode.`;
         }
         return `[SYSTEM] Your last 2 calls to ${toolName} failed with the same schema error (${shortErr}). Rewrite the JSON from scratch using only valid schema keys — do not reuse keys from failed attempts.`;
+    }
+    if (signature.endsWith('::missing_room_id')) {
+        return `[SYSTEM] Your last 2 calls to ${toolName} omitted required per-item "roomId" values. Copy the exact "room_..." roomId listed in each error above onto every item in "components" (planId is NOT roomId), or fall back to layout_suggest_positions_batch. Do NOT resend the previous JSON.`;
     }
     return `[SYSTEM] Your last 2 calls to ${toolName} failed with the same error (${shortErr}). Change your arguments or approach instead of repeating the failing call.`;
 }

@@ -99,4 +99,31 @@ describe('repeated tool failure tracking', () => {
         expect(s4.action).toBe('abort');
         expect(s4.next.strikes).toBe(4);
     });
+
+    it('groups shared-wall/door missing-roomId errors and emits a specific strike-2 nudge', () => {
+        const wallErr = extractToolErrorSignature('layout_place_components', {
+            success: false,
+            failedCount: 1,
+            failed: [{ index: 0, type: 'exhaust_fan', error: 'Wall "W3" borders multiple rooms: "Bath-03" (roomId: "room_a"), "Living" (roomId: "room_b"). Pass one of these roomId values on this item.' }]
+        });
+        const doorErr = extractToolErrorSignature('layout_place_components', {
+            success: false,
+            failedCount: 1,
+            failed: [{ index: 0, type: 'point_switch_board', error: 'Door "D7" sits between multiple rooms: "Bath-01" (roomId: "room_c"), "Hall" (roomId: "room_d"). Pass roomId on this item.' }]
+        });
+        expect(wallErr?.signature).toBe('layout_place_components::missing_room_id');
+        expect(doorErr?.signature).toBe('layout_place_components::missing_room_id');
+
+        const s1 = updateFailureTracker(
+            INITIAL_FAILURE_TRACKER,
+            wallErr ? [{ toolName: 'layout_place_components', ...wallErr }] : []
+        );
+        const s2 = updateFailureTracker(
+            s1.next,
+            doorErr ? [{ toolName: 'layout_place_components', ...doorErr }] : []
+        );
+        expect(s2.action).toBe('nudge');
+        expect(s2.message).toContain('omitted required per-item "roomId"');
+        expect(s2.message).toContain('Copy the exact "room_..." roomId');
+    });
 });

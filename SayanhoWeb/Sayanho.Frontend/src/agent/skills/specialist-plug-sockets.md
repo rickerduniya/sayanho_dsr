@@ -35,7 +35,7 @@ Scan each room in the floor plan image for these exact appliance & furniture anc
 
 ## 3. Complete Room-by-Room Placement Matrix (All Building Types)
 
-> **Direct Placement Rule**: Identify the target furniture/counter wall `W#` on the Tagged Working Plan and pass `wallTag: "W#"` + `offsetRatio` (`0.0–1.0`) directly to `layout_place_components` (never guess raw pixel coordinates).
+> **Direct Placement Rule**: Identify the target furniture/counter wall `W#` on the Tagged Working Plan and pass `roomId` + `wallTag: "W#"` + `offsetRatio` (`0.0–1.0`) directly to `layout_place_components` (never guess raw pixel coordinates).
 
 | Room Type | `avg_5a_switch_board` (6A) | `power_socket_16a` (16A) | Exact Ergonomic Position |
 |---|---|---|---|
