@@ -283,25 +283,45 @@ namespace Sayanho.Backend.Controllers
                 if (double.TryParse(Regex.Match(trRaw ?? "", @"\d+(?:\.\d+)?").Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double tr) && tr > 0 && acRows.Count > 0)
                 {
                     string requestedCat = firstProp.GetValueOrDefault("AC Category", "");
+                    bool wantsWindow = requestedCat.Contains("Window", StringComparison.OrdinalIgnoreCase)
+                        || request.Name.Equals("Window AC", StringComparison.OrdinalIgnoreCase);
+                    bool wantsSplit = !wantsWindow && (
+                        requestedCat.Contains("Split", StringComparison.OrdinalIgnoreCase)
+                        || request.Name.Equals("Split AC", StringComparison.OrdinalIgnoreCase)
+                        || request.Name.Equals("AC Point", StringComparison.OrdinalIgnoreCase));
+                    bool wantsCassette = !wantsWindow && requestedCat.Contains("Cassette", StringComparison.OrdinalIgnoreCase);
+
+                    var familyPool = wantsSplit
+                        ? acRows.Where(r => r.GetValueOrDefault("AC Category", "").Contains("Split", StringComparison.OrdinalIgnoreCase)
+                                         && !r.GetValueOrDefault("AC Category", "").Contains("Window", StringComparison.OrdinalIgnoreCase)).ToList()
+                        : wantsWindow
+                            ? acRows.Where(r => r.GetValueOrDefault("AC Category", "").Contains("Window", StringComparison.OrdinalIgnoreCase)).ToList()
+                            : wantsCassette
+                                ? acRows.Where(r => r.GetValueOrDefault("AC Category", "").Contains("Cassette", StringComparison.OrdinalIgnoreCase)).ToList()
+                                : acRows;
+                    if (familyPool.Count == 0) familyPool = acRows;
+
                     var catPool = !string.IsNullOrWhiteSpace(requestedCat)
-                        ? acRows.Where(r => string.Equals(r.GetValueOrDefault("AC Category", ""), requestedCat, StringComparison.OrdinalIgnoreCase)).ToList()
+                        ? familyPool.Where(r => string.Equals(r.GetValueOrDefault("AC Category", ""), requestedCat, StringComparison.OrdinalIgnoreCase)).ToList()
                         : new List<Dictionary<string, string>>();
-                    var searchPool = catPool.Count > 0 ? catPool : acRows;
+                    var searchPool = catPool.Count > 0 ? catPool : familyPool;
 
                     string targetTrFixed = tr.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-                    string? preferredDsr = tr <= 1.0 ? "32.1.1"
-                        : tr <= 1.5 ? (requestedCat.Contains("Split AC", StringComparison.OrdinalIgnoreCase) ? "32.3.1" : "32.1.2")
-                        : tr <= 2.0 ? "32.3.8"
-                        : null;
+                    string? preferredDsr = wantsWindow
+                        ? null
+                        : (tr <= 1.0 ? "32.1.1"
+                            : tr <= 1.5 ? (requestedCat.Contains("Split AC", StringComparison.OrdinalIgnoreCase) ? "32.3.1" : "32.1.2")
+                            : tr <= 2.0 ? "32.3.8"
+                            : null);
 
                     selectedAcRow = (preferredDsr != null
                             ? searchPool.FirstOrDefault(r => r.GetValueOrDefault("GS", "").Contains(preferredDsr, StringComparison.OrdinalIgnoreCase))
                             : null)
                         ?? searchPool.FirstOrDefault(r => r.GetValueOrDefault("Capacity / Spec", "").Contains($"{targetTrFixed} TR", StringComparison.OrdinalIgnoreCase))
-                        ?? acRows.FirstOrDefault(r => r.GetValueOrDefault("Capacity / Spec", "").Contains($"{targetTrFixed} TR", StringComparison.OrdinalIgnoreCase))
                         ?? (preferredDsr != null
-                            ? acRows.FirstOrDefault(r => r.GetValueOrDefault("GS", "").Contains(preferredDsr, StringComparison.OrdinalIgnoreCase))
+                            ? familyPool.FirstOrDefault(r => r.GetValueOrDefault("GS", "").Contains(preferredDsr, StringComparison.OrdinalIgnoreCase))
                             : null)
+                        ?? familyPool.FirstOrDefault(r => r.GetValueOrDefault("Capacity / Spec", "").Contains($"{targetTrFixed} TR", StringComparison.OrdinalIgnoreCase))
                         ?? searchPool.FirstOrDefault();
 
                     if (selectedAcRow != null)

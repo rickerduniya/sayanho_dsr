@@ -45,6 +45,9 @@ import { isPointInRoom } from '../utils/LayoutDrawingTools';
 import {
     summarizeRoomGeometry,
     distributeCeilingPoints,
+    getRoomWallSegments,
+    isWallSegmentExternal,
+    buildPlanTagMaps,
     getWallMountCandidates,
     getExternalWallMountCandidates,
     getRoomDoorAdjacencies,
@@ -54,6 +57,7 @@ import {
     snapToNearestWall,
     orientComponentOnWall,
     needsWallSeating,
+    needsRoomSideSeating,
     checkWallSeating,
     planOpeningsForType,
     checkOpeningClearance,
@@ -577,7 +581,7 @@ export class LayoutAgentTools {
         // never on internal partition walls — the refrigerant pipes, condensate
         // drain and vent all have to reach outdoors. Override the anchor so the
         // external-wall candidate logic is used below.
-        const requiresExternalWall = args.type === 'ac_point' || args.type === 'exhaust_fan';
+        const requiresExternalWall = ['ac_point', 'split_ac', 'window_ac', 'exhaust_fan'].includes(args.type);
         const hasExplicitPosition =
             (typeof args.x === 'number' && typeof args.y === 'number')
             || Boolean(args.wallTag)
@@ -596,7 +600,17 @@ export class LayoutAgentTools {
         let position: Point | null = null;
         let pinnedWall: Wall | undefined;
         let faceOutsideRoom = false;
+        let externalWallWarning: string | undefined;
         const room = args.roomId ? plan.rooms.find(r => r.id === args.roomId || r.id.startsWith(args.roomId!)) : undefined;
+
+        if (args.roomId && !room) {
+            return { error: `Room not found: ${args.roomId}` };
+        }
+        if ((args.wallTag || args.doorTag) && plan.rooms.length > 0 && !room) {
+            return {
+                error: 'roomId is required when placing with wallTag or doorTag so shared walls and doors disambiguate cleanly (for doorSide outside_*, pass the room being exited).'
+            };
+        }
 
         if (args.wallTag) {
             const res = resolveWallTagPosition(plan, args.wallTag, args.offsetRatio ?? 0.5, room);
@@ -629,6 +643,24 @@ export class LayoutAgentTools {
                 position = walls[0]?.position ?? getRoomInteriorPoint(room);
             } else {
                 position = getRoomInteriorPoint(room);
+            }
+        }
+
+        if (requiresExternalWall && pinnedWall && room) {
+            const roomSeg = getRoomWallSegments(room, [pinnedWall])[0];
+            if (roomSeg && !isWallSegmentExternal(roomSeg, room, plan)) {
+                const externalSegs = getRoomWallSegments(room, plan.walls)
+                    .filter(s => isWallSegmentExternal(s, room, plan));
+                if (externalSegs.length > 0) {
+                    const tags = buildPlanTagMaps(plan);
+                    const extTags = externalSegs
+                        .map(s => tags.wallIdToTag.get(s.wallId))
+                        .filter(Boolean);
+                    return {
+                        error: `${args.type} must go on an external boundary wall, but "${args.wallTag || pinnedWall.id}" is an internal partition for "${room.name || room.id}". Valid external walls: ${extTags.join(', ') || 'see layout_get_plan_geometry'}.`
+                    };
+                }
+                externalWallWarning = `No external boundary wall detected for "${room.name || room.id}"; placed ${args.type} on internal/shaft wall — exterior ducting/piping required.`;
             }
         }
 
@@ -688,10 +720,30 @@ export class LayoutAgentTools {
                     const oriented = orientComponentOnWall(args.type, snap.position, wall, {
                         roomInterior,
                         approach: faceOutsideRoom ? null : { x: preSnap.x - snap.position.x, y: preSnap.y - snap.position.y },
-                        pixelsPerMeter: plan.pixelsPerMeter || 50
+                        pixelsPerMeter: plan.pixelsPerMeter || 50,
+                        targetRoom: interiorRoom ?? null,
+                        faceOutsideRoom
                     });
                     position = oriented.position;
                     rotation = oriented.rotation;
+
+                    if (faceOutsideRoom && room && isPointInRoom(position, room)) {
+                        position = {
+                            x: 2 * snap.position.x - position.x,
+                            y: 2 * snap.position.y - position.y
+                        };
+                        rotation = normAngle(rotation + 180);
+                    } else if (!faceOutsideRoom && room && needsRoomSideSeating(args.type) && !isPointInRoom(position, room)) {
+                        const reflected = {
+                            x: 2 * snap.position.x - position.x,
+                            y: 2 * snap.position.y - position.y
+                        };
+                        if (isPointInRoom(reflected, room)) {
+                            position = reflected;
+                            rotation = normAngle(rotation + 180);
+                        }
+                    }
+
                     if (args.rotation !== undefined &&
                         Math.round(normAngle(args.rotation)) !== Math.round(normAngle(oriented.rotation))) {
                         rotationNote = `Explicit rotation ${args.rotation}° ignored for ${args.type}; wall seating sets orientation automatically. Omit rotation for this type.`;
@@ -762,7 +814,7 @@ export class LayoutAgentTools {
         // Ceiling fans must never overlap a wall, door or window: the sweep
         // circle has to fit whole. Report it so the agent drags the fan clear
         // (or fixes the detection) instead of leaving an overlap.
-        let placementWarning: string | undefined;
+        let placementWarning: string | undefined = externalWallWarning;
         if (isCeilingFan && resolvedRoom) {
             const check = checkCeilingFeasibility(position, resolvedRoom, {
                 pixelsPerMeter: ppm,
@@ -1079,6 +1131,7 @@ export class LayoutAgentTools {
             if (!room) return { error: `Room not found: ${args.roomId}` };
             position = getRoomInteriorPoint(room);
         }
+
         if (!position) {
             return { error: 'Provide either x/y coordinates or a roomId.' };
         }

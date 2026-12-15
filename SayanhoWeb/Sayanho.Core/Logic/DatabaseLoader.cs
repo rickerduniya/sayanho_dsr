@@ -367,6 +367,12 @@ namespace Sayanho.Core.Logic
                 if (row.ContainsKey("Source")) outRow["Source"] = row["Source"];
                 if (row.ContainsKey("Tax Basis")) outRow["Tax Basis"] = row["Tax Basis"];
 
+                if (string.Equals(itemName, "Geyser Point", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(itemName, "Geyser", StringComparison.OrdinalIgnoreCase))
+                {
+                    outRow["Power"] = "2000 W";
+                }
+
                 list.Add(outRow);
                 if (condition == 1) break;
             }

@@ -99,4 +99,22 @@ describe('PhaseCompatibility', () => {
         expect(validateConnectionPhase(vtpn, 'earth_left', earthBus, 'earth_tap1').ok).toBe(true);
         expect(validateConnectionPhase(vtpn, 'earth_left', spn, 'in').ok).toBe(false);
     });
+
+    it('blocks Point Switch Board and same-tier DB cascading', () => {
+        const psb1 = makeItem('Point Switch Board');
+        const psb2 = makeItem('Point Switch Board');
+        const spn1 = makeItem('SPN DB', { Way: '6 way (2+4)' });
+        const spn2 = makeItem('SPN DB', { Way: '6 way (2+4)' });
+        const htpn1 = makeItem('HTPN', { Way: '4 way (4+12)' });
+        const htpn2 = makeItem('HTPN', { Way: '4 way (4+12)' });
+        const vtpn1 = makeItem('VTPN', { Way: '4 way (4+12)' });
+        const vtpn2 = makeItem('VTPN', { Way: '4 way (4+12)' });
+
+        const psbCheck = validateConnectionPhase(psb1, 'out1', psb2, 'in');
+        expect(psbCheck.ok).toBe(false);
+        expect(psbCheck.error).toContain('Point Switch Board cannot feed another Point Switch Board');
+        expect(validateConnectionPhase(spn1, 'out1', spn2, 'in').ok).toBe(false);
+        expect(validateConnectionPhase(htpn1, 'out1_Red Phase', htpn2, 'in').ok).toBe(false);
+        expect(validateConnectionPhase(vtpn1, 'out1', vtpn2, 'in').ok).toBe(false);
+    });
 });

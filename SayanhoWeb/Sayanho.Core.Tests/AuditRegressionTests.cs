@@ -524,10 +524,32 @@ public class AuditRegressionTests
         var ac20 = Assert.IsType<InitializeItemResponse>(Assert.IsType<OkObjectResult>(controller.InitializeItem(new InitializeItemRequest
         {
             Name = "Split AC",
-            Properties = new List<Dictionary<string, string>> { new() { ["recommendedTR"] = "2.0" } }
+            Properties = new List<Dictionary<string, string>>
+            {
+                new()
+                {
+                    ["AC Category"] = "Room / Split Unitary AC (DSR 32.1)",
+                    ["recommendedTR"] = "2",
+                    ["tonnage"] = "2 TR"
+                }
+            }
         })).Value);
+        Assert.DoesNotContain("Window", ac20.Properties[0].GetValueOrDefault("AC Category", ""), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Split", ac20.Properties[0].GetValueOrDefault("AC Category", ""), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("2.0 TR", ac20.Properties[0].GetValueOrDefault("Capacity / Spec", ""));
         Assert.Equal("2200 W", ac20.Properties[0].GetValueOrDefault("Power", ""));
+        Assert.Contains(ac20.Accessories, a => a.ContainsKey("copper_piping_m"));
+
+        // Geyser Point database load stays 2000 W (matching layout catalog)
+        var geyserProps = DatabaseLoader.LoadDefaultPropertiesFromDatabase("Geyser Point", 2).Properties.First();
+        Assert.Equal("2000 W", geyserProps.GetValueOrDefault("Power", ""));
+
+        // Point Switch Board -> Point Switch Board cascading must be blocked by PhaseCompatibility
+        var psbA = new CanvasItem { UniqueID = "psb-a", Name = "Point Switch Board" };
+        var psbB = new CanvasItem { UniqueID = "psb-b", Name = "Point Switch Board" };
+        var (psbOkConn, psbErr) = PhaseCompatibility.ValidateConnectionPhase(psbA, "out1", psbB, "in");
+        Assert.False(psbOkConn);
+        Assert.Contains("Point Switch Board cannot feed another Point Switch Board", psbErr ?? "");
 
         // 3. Avg. 5A Switch Board produces non-zero current (150 W) and zero [Migration] warnings
         var src = new CanvasItem

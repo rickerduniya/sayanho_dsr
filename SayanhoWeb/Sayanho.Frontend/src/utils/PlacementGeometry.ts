@@ -924,6 +924,8 @@ export function orientComponentOnWall(
         roomInterior?: Point | null;
         approach?: Point | null;
         pixelsPerMeter?: number;
+        targetRoom?: Room | null;
+        faceOutsideRoom?: boolean;
     } = {}
 ): WallMountOrientation {
     const wallAngle = Math.atan2(
@@ -943,7 +945,22 @@ export function orientComponentOnWall(
         // Fall back to the default above; orientation still applies.
     }
 
-    const normal = roomSideNormal(snapPoint, wall, opts.roomInterior, opts.approach);
+    let normal = roomSideNormal(snapPoint, wall, opts.roomInterior, opts.approach);
+    if (opts.targetRoom?.polygon && opts.targetRoom.polygon.length >= 3) {
+        const u = wallUnitVector(wall);
+        const n1 = { x: -u.y, y: u.x };
+        const n2 = { x: u.y, y: -u.x };
+        const probeBase = (wall.thickness || 0) / 2 + 12;
+        const n1Inside = isPointInRoom({ x: snapPoint.x + n1.x * probeBase, y: snapPoint.y + n1.y * probeBase }, opts.targetRoom);
+        const n2Inside = isPointInRoom({ x: snapPoint.x + n2.x * probeBase, y: snapPoint.y + n2.y * probeBase }, opts.targetRoom);
+        if (n1Inside !== n2Inside) {
+            if (opts.faceOutsideRoom) {
+                normal = n1Inside ? n2 : n1;
+            } else {
+                normal = n1Inside ? n1 : n2;
+            }
+        }
+    }
     const clearance = 2; // px gap so the base sits visibly on the wall face
     const halfThickness = (wall.thickness || 0) / 2;
 
@@ -1561,24 +1578,30 @@ export function resolveWallTagPosition(
     offsetRatio = 0.5,
     room?: Room
 ): ResolvedTagPlacement | { error: string } {
-    const { tagToWallId } = buildPlanTagMaps(plan);
+    const tags = buildPlanTagMaps(plan);
     const normalized = wallTag.trim().toUpperCase();
-    const wallId = tagToWallId.get(normalized);
+    const wallId = tags.tagToWallId.get(normalized);
     if (!wallId) {
         return { error: `Unknown wallTag "${wallTag}". Check the W1..Wn labels on the Tagged Working Plan or layout_get_plan_geometry.` };
     }
     const wall = plan.walls.find(w => w.id === wallId);
     if (!wall) return { error: `Wall "${wallId}" for tag "${wallTag}" not found.` };
 
-    // If a room is specified and borders only part of this long wall, interpolate along that bordering segment.
+    // If a room is specified, clip to that room's bordering segment — and reject mismatched wallTags.
     let segStart = wall.startPoint;
     let segEnd = wall.endPoint;
     if (room) {
         const seg = getRoomWallSegments(room, [wall])[0];
-        if (seg) {
-            segStart = seg.start;
-            segEnd = seg.end;
+        if (!seg) {
+            const roomWallTags = getRoomWallSegments(room, plan.walls)
+                .map(s => tags.wallIdToTag.get(s.wallId))
+                .filter(Boolean);
+            return {
+                error: `Wall "${normalized}" does not border room "${room.name || room.id}". Valid walls for this room: ${roomWallTags.join(', ') || 'none'}.`
+            };
         }
+        segStart = seg.start;
+        segEnd = seg.end;
     }
 
     const t = Math.max(0.12, Math.min(0.88, Number.isFinite(offsetRatio) ? offsetRatio : 0.5));
@@ -1597,16 +1620,25 @@ export function resolveDoorTagPosition(
     plan: FloorPlan,
     doorTag: string,
     doorSide: DoorSideChoice = 'inside_latch',
-    _room?: Room
+    room?: Room
 ): ResolvedTagPlacement | { error: string } {
-    const { tagToDoorId } = buildPlanTagMaps(plan);
+    const tags = buildPlanTagMaps(plan);
     const normalized = doorTag.trim().toUpperCase();
-    const doorId = tagToDoorId.get(normalized);
+    const doorId = tags.tagToDoorId.get(normalized);
     if (!doorId) {
         return { error: `Unknown doorTag "${doorTag}". Check the D1..Dn labels on the Tagged Working Plan or layout_get_plan_geometry.` };
     }
     const door = plan.doors.find(d => d.id === doorId);
     if (!door) return { error: `Door "${doorId}" for tag "${doorTag}" not found.` };
+
+    if (room && distanceToPolygonEdge(door.position, room.polygon) > 65) {
+        const roomDoorTags = getRoomDoorAdjacencies(plan, room, 65)
+            .map(d => tags.doorIdToTag.get(d.doorId))
+            .filter(Boolean);
+        return {
+            error: `Door "${normalized}" does not border room "${room.name || room.id}". Valid doors for this room: ${roomDoorTags.join(', ') || 'none'}.`
+        };
+    }
 
     const hostWall = door.wallId ? plan.walls.find(w => w.id === door.wallId) : undefined;
     const snap = hostWall
@@ -1625,7 +1657,7 @@ export function resolveDoorTagPosition(
     const halfDoor = (door.width || 0.9 * ppm) / 2;
     const jambOffset = halfDoor + Math.max(12, 0.15 * ppm); // ~150 mm past door jamb
 
-    // Pick along-wall direction: latch side (+1) vs hinge side (-1); keep inside wall bounds.
+    // Pick along-wall direction: latch side (+1) vs hinge side (-1); keep inside host room's wall segment.
     const sign = doorSide.endsWith('hinge') ? -1 : 1;
     const base = snap.position;
     let candidate: Point = {
@@ -1633,13 +1665,28 @@ export function resolveDoorTagPosition(
         y: base.y + uy * jambOffset * sign
     };
 
-    // If that side runs past the wall end, flip to the opposite jamb.
+    let minProj = 8;
+    let maxProj = len - 8;
+    if (room) {
+        const seg = getRoomWallSegments(room, [wall])[0];
+        if (seg) {
+            const pA = (seg.start.x - wall.startPoint.x) * ux + (seg.start.y - wall.startPoint.y) * uy;
+            const pB = (seg.end.x - wall.startPoint.x) * ux + (seg.end.y - wall.startPoint.y) * uy;
+            minProj = Math.max(minProj, Math.min(pA, pB));
+            maxProj = Math.min(maxProj, Math.max(pA, pB));
+        }
+    }
+
     const proj = (candidate.x - wall.startPoint.x) * ux + (candidate.y - wall.startPoint.y) * uy;
-    if (proj < 8 || proj > len - 8) {
-        candidate = {
+    if (proj < minProj || proj > maxProj) {
+        const flipped: Point = {
             x: base.x - ux * jambOffset * sign,
             y: base.y - uy * jambOffset * sign
         };
+        const flippedProj = (flipped.x - wall.startPoint.x) * ux + (flipped.y - wall.startPoint.y) * uy;
+        if (flippedProj >= 8 && flippedProj <= len - 8) {
+            candidate = flipped;
+        }
     }
 
     const faceOutsideRoom = doorSide.startsWith('outside_');

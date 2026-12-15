@@ -431,6 +431,30 @@ export function validateConnectionPhase(
         };
     }
 
+    const srcName = (sourceItem?.name || '').trim();
+    const dstName = (targetItem?.name || '').trim();
+    if (srcName === 'Point Switch Board' && dstName === 'Point Switch Board') {
+        return {
+            ok: false,
+            sourceKind: 'single',
+            targetKind: 'single',
+            error: 'Point Switch Board cannot feed another Point Switch Board. Feed each Point Switch Board from an SPN DB (or HTPN) outgoing way.'
+        };
+    }
+    if (
+        (srcName === 'SPN DB' && dstName === 'SPN DB') ||
+        (srcName.includes('HTPN') && dstName.includes('HTPN')) ||
+        (srcName.includes('VTPN') && dstName.includes('VTPN'))
+    ) {
+        const boardKind = srcName.includes('HTPN') ? 'HTPN' : srcName.includes('VTPN') ? 'VTPN' : 'SPN DB';
+        return {
+            ok: false,
+            sourceKind: boardKind === 'SPN DB' ? 'single' : 'three',
+            targetKind: boardKind === 'SPN DB' ? 'single' : 'three',
+            error: `${boardKind} cannot feed another ${boardKind}. Feed downstream boards from an upstream tier (VTPN -> HTPN -> SPN DB).`
+        };
+    }
+
     const src = getOutgoingPhaseType(sourceItem, sourcePointKey);
     const dst = getIncomingPhaseType(targetItem, targetPointKey);
 

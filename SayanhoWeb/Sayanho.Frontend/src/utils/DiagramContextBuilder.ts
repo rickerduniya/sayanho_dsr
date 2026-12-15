@@ -7,7 +7,30 @@
 
 import { CanvasSheet, CanvasItem, Connector } from '../types';
 import { ApplicationSettings } from './ApplicationSettings';
-import { findAllIncompatibleConnectors, isEarthingConnector } from './PhaseCompatibility';
+import { allowsMultipleEarthConnections, findAllIncompatibleConnectors, isEarthingConnector } from './PhaseCompatibility';
+
+/**
+ * Derive a deterministic 8-char visual/lookup short ID from a CanvasItem uniqueID.
+ * Handles synced IDs (`sld_comp_<ts>_<hash>` -> `<hash>`) cleanly without colliding on `"sld_comp"`.
+ */
+export function makeShortId(uniqueID: string): string {
+    const s = (uniqueID || '').trim();
+    if (!s) return '';
+    const parts = s.split('_').filter(Boolean);
+    if (parts.length >= 3 && parts[parts.length - 1].length >= 6) {
+        return parts[parts.length - 1].slice(0, 8);
+    }
+    return s.slice(0, 8);
+}
+
+export function formatSldItemTag(item: Pick<CanvasItem, 'uniqueID' | 'name' | 'properties'>): string {
+    const props = (item.properties?.[0] || {}) as Record<string, string>;
+    const lbl = (props['Label'] || '').trim();
+    const rn = (props['RoomName'] || '').trim();
+    const labelPart = lbl ? ` "${lbl}"` : '';
+    const roomPart = rn ? ` in ${rn}` : '';
+    return `${item.name}${labelPart} (${makeShortId(item.uniqueID)})${roomPart}`;
+}
 
 export interface LoadAnalysis {
     totalPower: number;
@@ -75,6 +98,10 @@ export interface DiagramStateJson {
             id: string;
             shortId: string;
             name: string;
+            label?: string;
+            roomName?: string;
+            freePointKeys: string[];
+            connectedTo: string[];
             position: { x: number; y: number };
             size: { width: number; height: number };
             rotation: number;
@@ -138,7 +165,7 @@ export class DiagramContextBuilder {
                         .filter(([k, v]) => v && !['Label', 'NetId', 'Direction'].includes(k))
                         .map(([k, v]) => `${k}=${v}`)
                         .join(', ');
-                    context += `- ${item.name} (ID: ${item.uniqueID.substring(0, 8)})${propStr ? ` [${propStr}]` : ''}\n`;
+                    context += `- ${item.name} (ID: ${makeShortId(item.uniqueID)})${propStr ? ` [${propStr}]` : ''}\n`;
                 });
                 context += "\n";
             }
@@ -193,12 +220,16 @@ export class DiagramContextBuilder {
         if (active.canvasItems.length > 0) {
             context += `items:\n`;
             active.canvasItems.forEach(it => {
-                const props = pickProps(it.name, (it.properties?.[0] || {}) as Record<string, string>);
+                const rawProps = (it.properties?.[0] || {}) as Record<string, string>;
+                const props = pickProps(it.name, rawProps);
+                const lbl = (rawProps['Label'] || '').trim();
+                const rn = (rawProps['RoomName'] || '').trim();
+                const metaTag = lbl || rn ? ` [${[lbl, rn].filter(Boolean).join(' @ ')}]` : '';
                 const propStr = Object.keys(props).length > 0
                     ? ' ' + Object.entries(props).map(([k, v]) => `${k}=${v}`).join(' ')
                     : '';
                 const cp = Object.keys(it.connectionPoints || {});
-                context += `- ${it.uniqueID.substring(0, 8)} ${truncate(it.name, 28)} cp=${cp.join(',')}${propStr}\n`;
+                context += `- ${makeShortId(it.uniqueID)} ${truncate(it.name, 28)}${metaTag} cp=${cp.join(',')}${propStr}\n`;
             });
             context += `\n`;
         }
@@ -208,8 +239,8 @@ export class DiagramContextBuilder {
             active.storedConnectors.forEach((c, idx) => {
                 const sId = c.sourceItem?.uniqueID || '';
                 const tId = c.targetItem?.uniqueID || '';
-                const sShort = sId ? sId.substring(0, 8) : '????????';
-                const tShort = tId ? tId.substring(0, 8) : '????????';
+                const sShort = sId ? makeShortId(sId) : '????????';
+                const tShort = tId ? makeShortId(tId) : '????????';
                 const current = truncate(c.currentValues?.Current || '', 16);
                 const material = truncate(c.materialType || '', 10);
                 const virtual = c.isVirtual ? ' virtual' : '';
@@ -228,24 +259,81 @@ export class DiagramContextBuilder {
     static getDiagramStateJson(
         sheets: CanvasSheet[],
         activeSheetId: string | null,
-        scope: 'active' | 'all' = 'active'
+        scope: 'active' | 'all' = 'active',
+        options?: { unconnectedOnly?: boolean }
     ): DiagramStateJson {
         const selectedSheets = scope === 'all'
             ? sheets
             : sheets.filter(s => s.sheetId === activeSheetId);
+        const unconnectedOnly = Boolean(options?.unconnectedOnly);
 
         const sheetPayload = selectedSheets.map(sheet => {
-            const items = sheet.canvasItems.map(item => ({
-                id: item.uniqueID,
-                shortId: item.uniqueID.substring(0, 8),
-                name: item.name,
-                position: { x: item.position.x, y: item.position.y },
-                size: { width: item.size.width, height: item.size.height },
-                rotation: item.rotation ?? 0,
-                locked: !!item.locked,
-                connectionPointKeys: Object.keys(item.connectionPoints || {}),
-                properties: (item.properties?.[0] || {}) as Record<string, string>
-            }));
+            const usedKeysByItem = new Map<string, Set<string>>();
+            const neighborsByItem = new Map<string, string[]>();
+            const fedItems = new Set<string>();
+            const connectedItems = new Set<string>();
+            const itemById = new Map(sheet.canvasItems.map(i => [i.uniqueID, i] as const));
+
+            const addUsedKey = (itemId: string, key: string) => {
+                if (!itemId || !key) return;
+                const item = itemById.get(itemId);
+                if (item && allowsMultipleEarthConnections(item, key)) return;
+                const set = usedKeysByItem.get(itemId) ?? new Set<string>();
+                set.add(key);
+                usedKeysByItem.set(itemId, set);
+            };
+
+            sheet.storedConnectors.forEach(c => {
+                const sid = c.sourceItem?.uniqueID || '';
+                const tid = c.targetItem?.uniqueID || '';
+                if (!sid || !tid) return;
+                connectedItems.add(sid);
+                connectedItems.add(tid);
+                if (!isEarthingConnector(c)) fedItems.add(tid);
+                addUsedKey(sid, c.sourcePointKey || '');
+                addUsedKey(tid, c.targetPointKey || '');
+
+                const srcItem = itemById.get(sid) || c.sourceItem;
+                const dstItem = itemById.get(tid) || c.targetItem;
+                const srcTag = srcItem ? `${srcItem.name}(${makeShortId(sid)})` : makeShortId(sid);
+                const dstTag = dstItem ? `${dstItem.name}(${makeShortId(tid)})` : makeShortId(tid);
+
+                const sList = neighborsByItem.get(sid) ?? [];
+                sList.push(`${c.sourcePointKey || ''} -> ${dstTag}:${c.targetPointKey || ''}`);
+                neighborsByItem.set(sid, sList);
+
+                const tList = neighborsByItem.get(tid) ?? [];
+                tList.push(`${c.targetPointKey || ''} <- ${srcTag}:${c.sourcePointKey || ''}`);
+                neighborsByItem.set(tid, tList);
+            });
+
+            const mappedItems = sheet.canvasItems.map(item => {
+                const props = (item.properties?.[0] || {}) as Record<string, string>;
+                const cpKeys = Object.keys(item.connectionPoints || {});
+                const used = usedKeysByItem.get(item.uniqueID);
+                const freePointKeys = cpKeys.filter(k => !used?.has(k));
+                const label = (props['Label'] || '').trim() || undefined;
+                const roomName = (props['RoomName'] || '').trim() || undefined;
+                return {
+                    id: item.uniqueID,
+                    shortId: makeShortId(item.uniqueID),
+                    name: item.name,
+                    ...(label ? { label } : {}),
+                    ...(roomName ? { roomName } : {}),
+                    freePointKeys,
+                    connectedTo: neighborsByItem.get(item.uniqueID) ?? [],
+                    position: { x: item.position.x, y: item.position.y },
+                    size: { width: item.size.width, height: item.size.height },
+                    rotation: item.rotation ?? 0,
+                    locked: !!item.locked,
+                    connectionPointKeys: cpKeys,
+                    properties: props
+                };
+            });
+
+            const items = unconnectedOnly
+                ? mappedItems.filter(it => (it.name === 'Source' ? !connectedItems.has(it.id) : !fedItems.has(it.id)))
+                : mappedItems;
 
             const connectors = sheet.storedConnectors.map((c, index) => ({
                 index,
@@ -265,7 +353,7 @@ export class DiagramContextBuilder {
                 scale: sheet.scale,
                 viewportX: sheet.viewportX,
                 viewportY: sheet.viewportY,
-                itemCount: items.length,
+                itemCount: mappedItems.length,
                 connectorCount: connectors.length,
                 items,
                 connectors
@@ -343,7 +431,7 @@ export class DiagramContextBuilder {
 
         portalConnCount.forEach((count, portalId) => {
             if (count > 1) {
-                errors.push(`Portal ${portalId.substring(0, 8)}: has ${count} connectors (max 1)`);
+                errors.push(`Portal ${makeShortId(portalId)}: has ${count} connectors (max 1)`);
             }
         });
 
@@ -433,7 +521,7 @@ export class DiagramContextBuilder {
                 if (!reachable.has(item.uniqueID)) {
                     reportedUnpowered.add(item.uniqueID);
                     errors.push(
-                        `[${sheetName}] unpowered_item: ${item.name} (${item.uniqueID.substring(0, 8)}) is not reachable from any Source.`
+                        `[${sheetName}] unpowered_item: ${formatSldItemTag(item)} is not reachable from any Source.`
                     );
                 }
             }
@@ -451,8 +539,38 @@ export class DiagramContextBuilder {
                     if (phase === 'Unknown') {
                         reportedUnpowered.add(dst.uniqueID);
                         errors.push(
-                            `[${sheet.name}] unpowered_item: ${dst.name} (${dst.uniqueID.substring(0, 8)}) has Phase "Unknown" (unpowered branch).`
+                            `[${sheet.name}] unpowered_item: ${formatSldItemTag(dst)} has Phase "Unknown" (unpowered branch).`
                         );
+                    }
+                }
+            }
+        }
+
+        // Dead-end PSB warning and 0% spare-way warning on distribution boards
+        for (const sheet of sheets) {
+            const powerConns = sheet.storedConnectors.filter(c => !isEarthingConnector(c));
+            for (const item of sheet.canvasItems) {
+                if (item.name === 'Point Switch Board') {
+                    const outCount = powerConns.filter(c => c.sourceItem?.uniqueID === item.uniqueID).length;
+                    if (outCount === 0) {
+                        warnings.push(
+                            `[${sheet.name}] empty_psb: ${formatSldItemTag(item)} has 0 outgoing loads (dead-end switchboard).`
+                        );
+                    }
+                }
+                if (item.name === 'SPN DB' || item.name.includes('HTPN') || item.name.includes('VTPN')) {
+                    const outKeys = Object.keys(item.connectionPoints || {}).filter(k => /^out\d/i.test(k));
+                    if (outKeys.length > 0) {
+                        const usedWays = new Set(
+                            powerConns
+                                .filter(c => c.sourceItem?.uniqueID === item.uniqueID && /^out\d/i.test(c.sourcePointKey || ''))
+                                .map(c => c.sourcePointKey)
+                        );
+                        if (usedWays.size >= outKeys.length) {
+                            warnings.push(
+                                `[${sheet.name}] zero_spare_ways: ${formatSldItemTag(item)} uses all ${usedWays.size}/${outKeys.length} outgoing ways (0% spare; target >= 20% spare ways).`
+                            );
+                        }
                     }
                 }
             }
@@ -669,7 +787,7 @@ export class DiagramContextBuilder {
                 itemTypes[item.name] = (itemTypes[item.name] || 0) + 1;
                 return {
                     name: item.name,
-                    id: item.uniqueID.substring(0, 8),
+                    id: makeShortId(item.uniqueID),
                     properties: item.properties?.[0] || {}
                 };
             });

@@ -2,7 +2,7 @@ import axios from 'axios';
 import { ApplicationSettings } from '../utils/ApplicationSettings';
 import { api } from './api';
 import { CanvasSheet, CanvasItem, Connector } from '../types';
-import { DiagramContextBuilder } from '../utils/DiagramContextBuilder';
+import { DiagramContextBuilder, makeShortId } from '../utils/DiagramContextBuilder';
 import { calculateGeometry } from '../utils/GeometryCalculator';
 import { updateItemVisuals } from '../utils/SvgUpdater';
 import { DefaultRulesEngine } from '../utils/DefaultRulesEngine';
@@ -1585,7 +1585,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return this.getDiagramSummary(args.sheetName);
 
             case 'get_diagram_state_json':
-                return this.getDiagramStateJson(args.scope);
+                return this.getDiagramStateJson(args.scope, args.unconnectedOnly);
 
             case 'validate_diagram':
                 return this.validateDiagramTool();
@@ -1919,12 +1919,14 @@ short; the user watches a live action log, so do not narrate every call.`;
         return DiagramContextBuilder.getDiagramSummary(sheets, sheetName);
     }
 
-    private getDiagramStateJson(scope?: 'active' | 'all' | 'active_sheet' | 'all_sheets'): any {
+    private getDiagramStateJson(scope?: 'active' | 'all' | 'active_sheet' | 'all_sheets', unconnectedOnly?: boolean): any {
         const sheets = this.diagramCallbacks?.getSheets() || this.currentSheets;
         const activeSheetId = this.diagramCallbacks?.getActiveSheetId?.() ?? null;
         const normalized = String(scope || '').toLowerCase();
         const resolvedScope: 'active' | 'all' = (normalized === 'all' || normalized === 'all_sheets') ? 'all' : 'active';
-        return DiagramContextBuilder.getDiagramStateJson(sheets, activeSheetId, resolvedScope);
+        return DiagramContextBuilder.getDiagramStateJson(sheets, activeSheetId, resolvedScope, {
+            unconnectedOnly: Boolean(unconnectedOnly)
+        });
     }
 
     private validateDiagramTool(): any {
@@ -2140,7 +2142,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     item: {
                         name: newItem.name,
                         id: newItem.uniqueID,
-                        shortId: newItem.uniqueID.substring(0, 8),
+                        shortId: makeShortId(newItem.uniqueID),
                         position: position
                     }
                 };
@@ -2163,7 +2165,11 @@ short; the user watches a live action log, so do not narrate every call.`;
         let targetItem: CanvasItem | null = null;
         for (const sheet of sheets) {
             for (const item of sheet.canvasItems) {
-                if (itemId && item.uniqueID.startsWith(itemId)) {
+                if (itemId && (
+                    item.uniqueID === itemId ||
+                    item.uniqueID.startsWith(itemId) ||
+                    (itemId.length >= 6 && (makeShortId(item.uniqueID) === itemId || item.uniqueID.endsWith(`_${itemId}`)))
+                )) {
                     targetItem = item;
                     break;
                 }
@@ -2188,7 +2194,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 deletedItem: {
                     name: targetItem.name,
                     id: targetItem.uniqueID,
-                    shortId: targetItem.uniqueID.substring(0, 8)
+                    shortId: makeShortId(targetItem.uniqueID)
                 }
             };
         } catch (e: any) {
@@ -2270,7 +2276,11 @@ short; the user watches a live action log, so do not narrate every call.`;
         if (!sheet) return { error: 'No active sheet.' };
         const q = (prefixOrId || '').trim();
         if (!q) return { error: 'itemId is required.' };
-        const matches = sheet.canvasItems.filter(i => i.uniqueID === q || i.uniqueID.startsWith(q));
+        const matches = sheet.canvasItems.filter(i =>
+            i.uniqueID === q ||
+            i.uniqueID.startsWith(q) ||
+            (q.length >= 6 && (makeShortId(i.uniqueID) === q || i.uniqueID.endsWith(`_${q}`)))
+        );
         if (matches.length === 0) return { error: `Item not found on active sheet: ${q}` };
         if (matches.length > 1) return { error: `Ambiguous itemId prefix: ${q}` };
         return { id: matches[0].uniqueID };
@@ -3042,8 +3052,8 @@ short; the user watches a live action log, so do not narrate every call.`;
                 const wantedProps = new Set([
                     'Way', 'Current Rating', 'Voltage', 'Power', 'Power / Sweep', 'Wattage / Spec',
                     'Capacity', 'Capacity & Stops', 'Lift Type', 'Phase', 'Phase Configuration',
-                    'Bars', 'Tray Size', 'Size / Spec', 'Method', 'Height', 'Arms', 'Loops',
-                    'Type', 'NetId', 'Label', 'Direction', 'Rate', 'Unit', 'GS',
+                    'Bars', 'Tray Size', 'Method', 'Height', 'Arms', 'Loops',
+                    'Type', 'NetId', 'Label', 'RoomName', 'Direction', 'recommendedTR', 'tonnage',
                     'Text', 'FontSize', 'Color', 'Align', 'Bold', 'Italic', 'Underline', 'Strikethrough', 'FontFamily'
                 ]);
                 const out: any = {
@@ -3073,9 +3083,11 @@ short; the user watches a live action log, so do not narrate every call.`;
                             id: it.id,
                             shortId: it.shortId,
                             name: it.name,
-                            position: it.position,
-                            connectionPointKeys: it.connectionPointKeys,
-                            properties: p
+                            ...(it.label ? { label: truncate(it.label, 48) } : {}),
+                            ...(it.roomName ? { roomName: truncate(it.roomName, 40) } : {}),
+                            freePointKeys: it.freePointKeys ?? it.connectionPointKeys,
+                            ...(Array.isArray(it.connectedTo) && it.connectedTo.length > 0 ? { connectedTo: it.connectedTo } : {}),
+                            ...(Object.keys(p).length > 0 ? { properties: p } : {})
                         });
                     });
                     (s.connectors || []).forEach((c: any) => {
@@ -3086,8 +3098,8 @@ short; the user watches a live action log, so do not narrate every call.`;
                             sourcePointKey: c.sourcePointKey,
                             targetItemId: c.targetItemId,
                             targetPointKey: c.targetPointKey,
-                            isVirtual: c.isVirtual,
-                            currentValues: c.currentValues ? { Current: c.currentValues.Current } : {}
+                            ...(c.isVirtual ? { isVirtual: true } : {}),
+                            ...(c.currentValues?.Current ? { current: c.currentValues.Current } : {})
                         });
                     });
                     out.sheets.push(sheetOut);
@@ -3129,10 +3141,10 @@ short; the user watches a live action log, so do not narrate every call.`;
             type: { type: "string", description: "Layout component type from the catalog, e.g. 'tube_light'" },
             x: { type: "number" },
             y: { type: "number" },
-            roomId: { type: "string" },
-            wallTag: { type: "string", description: "Exact wall tag from the Tagged Working Plan (e.g. 'W3') to mount directly on that wall." },
-            offsetRatio: { type: "number", description: "Fractional position along wallTag from 0.0 to 1.0 (default 0.5)." },
-            doorTag: { type: "string", description: "Exact door tag from the Tagged Working Plan (e.g. 'D2') for switchboards or call bells." },
+            roomId: { type: "string", description: "Target room ID. REQUIRED whenever wallTag or doorTag is provided (for doorSide 'outside_latch'/'outside_hinge', pass the room whose door you are exiting, e.g. the bathroom roomId)." },
+            wallTag: { type: "string", description: "Exact wall tag from the Tagged Working Plan (e.g. 'W3') to mount directly on that wall. Must be paired with roomId." },
+            offsetRatio: { type: "number", description: "Fractional position along wallTag within roomId from 0.0 to 1.0 (default 0.5)." },
+            doorTag: { type: "string", description: "Exact door tag from the Tagged Working Plan (e.g. 'D2') for switchboards or call bells. Must be paired with roomId." },
             doorSide: { type: "string", description: "One of: inside_latch, outside_latch, inside_hinge, outside_hinge (use outside_latch for bathroom/toilet switchboards)." },
             anchor: { type: "string", description: "'center' | 'wall' | 'external_wall' | 'beside_door' — used when x/y and wallTag/doorTag are omitted. 'external_wall' is forced for ac_point and exhaust_fan." },
             rotation: { type: "number", description: "Clockwise degrees. Ignored for lights, switch boards, AC and geyser points — wall seating sets orientation automatically (omit it). Only meaningful for other wall-mounted types." },
@@ -3160,9 +3172,12 @@ short; the user watches a live action log, so do not narrate every call.`;
                 type: "object",
                 properties: { sheetName: { type: "string", description: "Optional: filter by sheet name" } }
             }),
-            f("get_diagram_state_json", "Get machine-readable diagram state. Use this before edits.", {
+            f("get_diagram_state_json", "Get compact wiring-focused schematic state (id, shortId, name, label, roomName, freePointKeys, connectedTo). Use before wiring or edits.", {
                 type: "object",
-                properties: { scope: { type: "string", description: "active_sheet or all_sheets (default active_sheet)" } }
+                properties: {
+                    scope: { type: "string", description: "active_sheet or all_sheets (default active_sheet)" },
+                    unconnectedOnly: { type: "boolean", description: "If true, return only items not yet fed by a power connection (useful after initial wiring to inspect remaining loads)." }
+                }
             }),
             f("validate_diagram", "Run QA checks on the active sheet.", { type: "object", properties: {} }),
             f("analyze_diagram", "Analyze the electrical diagram network.", { type: "object", properties: {} }),
@@ -3298,7 +3313,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                 properties: { itemId: { type: "string" } },
                 required: ["itemId"]
             }),
-            f("connect_items", "Create a connector between two items (source OUT point -> target IN point, or equipment earth_left/earth_right/earth_neutral -> Earth Busbar -> Earthing). Enforces single-phase vs 3-phase compatibility AND keeps earthing terminals isolated from live power ports. Specify materialType ('Cable', 'Wiring', or 'Earthing'; earthing connections automatically default to 'Earthing'). Same-type distribution boards never feed each other: SPN DB cannot feed SPN DB, HTPN cannot feed HTPN, VTPN cannot feed VTPN. Single-phase OUT: Source 1-phase, HTPN way, SPN DB, Busbar R/Y/B tap (or 2-bar chamber), LT Panel SP/DP/1P/2P outgoing, Main/Change-Over Switch 230V DP. 3-phase OUT: Source 3-phase, VTPN, Busbar ALL tap (4-bar), LT Panel TP/FP/TPN/3P/4P outgoing, Main/Change-Over Switch 415V TPN/FP. Incomers: HTPN/VTPN need 3-phase, SPN DB and all end loads/switch-boards need single-phase, Busbar/LT Panel/switches follow their Bars/Pole/Voltage config. Unconfigured panels/portals are permissive.", {
+            f("connect_items", "Create a connector between two items (source OUT point -> target IN point, or equipment earth_left/earth_right/earth_neutral -> Earth Busbar -> Earthing). Enforces single-phase vs 3-phase compatibility AND keeps earthing terminals isolated from live power ports. Specify materialType ('Cable', 'Wiring', or 'Earthing'; earthing connections automatically default to 'Earthing'). Same-type distribution boards and switchboards never feed each other: SPN DB cannot feed SPN DB, HTPN cannot feed HTPN, VTPN cannot feed VTPN, and Point Switch Board cannot feed Point Switch Board. Single-phase OUT: Source 1-phase, HTPN way, SPN DB, Busbar R/Y/B tap (or 2-bar chamber), LT Panel SP/DP/1P/2P outgoing, Main/Change-Over Switch 230V DP. 3-phase OUT: Source 3-phase, VTPN, Busbar ALL tap (4-bar), LT Panel TP/FP/TPN/3P/4P outgoing, Main/Change-Over Switch 415V TPN/FP. Incomers: HTPN/VTPN need 3-phase, SPN DB and all end loads/switch-boards need single-phase, Busbar/LT Panel/switches follow their Bars/Pole/Voltage config. Unconfigured panels/portals are permissive.", {
                 type: "object",
                 properties: {
                     sourceItemId: { type: "string" },

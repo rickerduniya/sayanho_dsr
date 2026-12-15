@@ -88,14 +88,15 @@ htpnWaysNeeded = (number of SPN DBs)
 Divide across three phases and round up:
 
 ```
-wayPerPhase = ceil(htpnWaysNeeded / 3)
+wayPerPhase = ceil((htpnWaysNeeded * 1.25) / 3)   # include 20-25% spare capacity before rounding up
 ```
 
-Then round `wayPerPhase` up to 4, 6 or 8. If it exceeds 8, you need more than one
-HTPN.
+Then round `wayPerPhase` up to 4, 6 or 8 (`"4 way (4+12)"`, `"6 way (4+18)"`, `"8 way (4+24)"`). If it exceeds 8, you need more than one
+HTPN. Avoid filling 100% of HTPN/SPN DB ways (0% spare triggers a `validate_diagram` warning and drifts from approved schedules).
 
 Example: 1 SPN DB + 3 AC Points + 2 Geyser Points = 6 ways.
-ceil(6 / 3) = 2 → round up to Way `4`. One HTPN, Way 4.
+ceil((6 * 1.25) / 3) = ceil(2.5) = 3 → round up to `"4 way (4+12)"` (leaves 6 spare ways).
+Example 2: 12 ways needed → ceil((12 * 1.25) / 3) = 5 → round up to `"6 way (4+18)"` (NOT 4-way, which leaves 0 spare ways).
 
 ## Step 4 — Balance the phases
 

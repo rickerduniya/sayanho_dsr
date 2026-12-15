@@ -337,8 +337,22 @@ namespace Sayanho.Core.Logic
                 return (false, $"Earthing connection mismatch: \"{sourceItem?.Name}\" ({sourcePointKey}) cannot connect to \"{targetItem?.Name}\" ({targetPointKey}). Connect earthing terminals only to Earthing, Earth Busbar, or loop body-earth lugs.");
             }
 
-            var src = GetOutgoingPhaseType(sourceItem, sourcePointKey);
-            var dst = GetIncomingPhaseType(targetItem, targetPointKey);
+            var srcName = (sourceItem?.Name ?? "").Trim();
+            var dstName = (targetItem?.Name ?? "").Trim();
+            if (srcName == "Point Switch Board" && dstName == "Point Switch Board")
+            {
+                return (false, "Point Switch Board cannot feed another Point Switch Board. Feed each Point Switch Board from an SPN DB (or HTPN) outgoing way.");
+            }
+            if ((srcName == "SPN DB" && dstName == "SPN DB")
+                || (srcName.Contains("HTPN") && dstName.Contains("HTPN"))
+                || (srcName.Contains("VTPN") && dstName.Contains("VTPN")))
+            {
+                var boardKind = srcName.Contains("HTPN") ? "HTPN" : srcName.Contains("VTPN") ? "VTPN" : "SPN DB";
+                return (false, $"{boardKind} cannot feed another {boardKind}. Feed downstream boards from an upstream tier (VTPN -> HTPN -> SPN DB).");
+            }
+
+            var src = GetOutgoingPhaseType(sourceItem!, sourcePointKey);
+            var dst = GetIncomingPhaseType(targetItem!, targetPointKey);
 
             if (src.Kind == PhaseKind.Unknown || dst.Kind == PhaseKind.Unknown)
                 return (true, null);

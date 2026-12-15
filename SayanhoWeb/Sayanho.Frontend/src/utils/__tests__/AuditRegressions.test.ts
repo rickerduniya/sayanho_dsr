@@ -15,7 +15,7 @@ vi.hoisted(() => {
 });
 
 import { NetworkAnalyzer } from '../NetworkAnalyzer';
-import { DiagramContextBuilder } from '../DiagramContextBuilder';
+import { DiagramContextBuilder, makeShortId } from '../DiagramContextBuilder';
 import { LAYOUT_COMPONENT_DEFINITIONS } from '../LayoutComponentDefinitions';
 import { CanvasItem, CanvasSheet, Connector } from '../../types';
 
@@ -175,5 +175,43 @@ describe('Audit Regression Suite (Physics, DiagramContext, Catalog)', () => {
         }]);
         expect(unknownValidation.isValid).toBe(false);
         expect(unknownValidation.errors.some(e => e.includes('unpowered_item') && e.includes('Phase "Unknown"'))).toBe(true);
+    });
+
+    it('generates distinct random-suffix shortIds, preserves Label/RoomName in SLD state, and warns on empty PSB & 0% spare ways', () => {
+        expect(makeShortId('sld_comp_1797372539112_ce6ifafvb')).toBe('ce6ifafv');
+        expect(makeShortId('sld_comp_1797372521211_7cia1hkoe')).toBe('7cia1hko');
+        expect(makeShortId('src')).toBe('src');
+
+        const source = makeItem('sld_comp_1_srca11111', 'Source', { Type: '1-phase', Voltage: '230 V' }, ['out']);
+        const spn = makeItem('sld_comp_2_spnb22222', 'SPN DB', { Way: '6 way (2+4)', Label: 'Main SPN', RoomName: 'Foyer' }, ['in', 'out1']);
+        const psb = makeItem('sld_comp_3_psbc33333', 'Point Switch Board', { Label: 'BATH-01 SB (Outside)', RoomName: 'Living' }, ['in', 'out1']);
+        const unwiredGeyser = makeItem('sld_comp_4_geyd44444', 'Geyser Point', { Label: 'BATH-02 Geyser', RoomName: 'Bath-02' }, ['in']);
+
+        const c1 = makeConn(source, 'out', spn, 'in');
+        const c2 = makeConn(spn, 'out1', psb, 'in', { materialType: 'Wiring' });
+
+        const sheet: CanvasSheet = {
+            sheetId: 's_shortid',
+            name: 'Ground Floor',
+            canvasItems: [source, spn, psb, unwiredGeyser],
+            storedConnectors: [c1, c2],
+            existingLinePoints: [], existingConnections: [], scale: 1, viewportX: 0, viewportY: 0, undoStack: [], redoStack: []
+        };
+
+        const fullState = DiagramContextBuilder.getDiagramStateJson([sheet], 's_shortid', 'active');
+        expect(fullState.sheets[0].items.map(i => i.shortId)).toEqual(['srca1111', 'spnb2222', 'psbc3333', 'geyd4444']);
+        const spnState = fullState.sheets[0].items.find(i => i.shortId === 'spnb2222')!;
+        expect(spnState.label).toBe('Main SPN');
+        expect(spnState.roomName).toBe('Foyer');
+        expect(spnState.freePointKeys).toEqual([]);
+        expect(spnState.connectedTo.length).toBe(2);
+
+        const unwiredOnly = DiagramContextBuilder.getDiagramStateJson([sheet], 's_shortid', 'active', { unconnectedOnly: true });
+        expect(unwiredOnly.sheets[0].items.map(i => i.shortId)).toEqual(['geyd4444']);
+
+        const val = DiagramContextBuilder.validateDiagram([sheet]);
+        expect(val.errors.some(e => e.includes('Geyser Point "BATH-02 Geyser" (geyd4444) in Bath-02'))).toBe(true);
+        expect(val.warnings.some(w => w.includes('empty_psb') && w.includes('"BATH-01 SB (Outside)" (psbc3333)'))).toBe(true);
+        expect(val.warnings.some(w => w.includes('zero_spare_ways') && w.includes('"Main SPN" (spnb2222)'))).toBe(true);
     });
 });

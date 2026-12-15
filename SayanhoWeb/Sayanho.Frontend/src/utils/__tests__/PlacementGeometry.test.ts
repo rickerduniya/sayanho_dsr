@@ -503,4 +503,39 @@ describe('CPWD / IS 3646 / IS 2189 layout engineering helpers (Sprint 3)', () =>
         expect(switchboardOpenings.length).toBe(2);
         expect(switchboardOpenings.map(o => o.kind).sort()).toEqual(['door', 'window']);
     });
+
+    it('validates roomId against wallTag and doorTag geometry and rejects non-bordering tags', () => {
+        const plan = makePlan();
+        const rightRoom = plan.rooms.find(r => r.id === 'room_right')!;
+        const leftRoom = plan.rooms.find(r => r.id === 'room_left')!;
+        const maps = buildPlanTagMaps(plan);
+        const leftWallTag = maps.wallIdToTag.get('w_left')!;
+        const topLeftTag = maps.wallIdToTag.get('w_top_left')!;
+
+        // w_left (x=0) does NOT border room_right (x: 200..400)
+        const mismatch = resolveWallTagPosition(plan, leftWallTag, 0.5, rightRoom);
+        expect('error' in mismatch).toBe(true);
+        if ('error' in mismatch) {
+            expect(mismatch.error).toContain('does not border room');
+        }
+
+        // Valid wallTag + roomId resolves cleanly on that room's segment
+        const okWall = resolveWallTagPosition(plan, topLeftTag, 0.5, leftRoom);
+        expect('error' in okWall).toBe(false);
+
+        // Door belonging only to room_left must reject room_right
+        plan.doors.push({
+            id: 'door_left_only',
+            position: { x: 100, y: 200 },
+            width: 45,
+            wallId: 'w_bottom_left',
+            rotation: 0,
+            type: 'single'
+        });
+        const doorMismatch = resolveDoorTagPosition(plan, 'D1', 'outside_latch', rightRoom);
+        expect('error' in doorMismatch).toBe(true);
+        if ('error' in doorMismatch) {
+            expect(doorMismatch.error).toContain('does not border room');
+        }
+    });
 });

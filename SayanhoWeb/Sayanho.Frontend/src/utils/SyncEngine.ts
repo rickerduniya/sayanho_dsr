@@ -481,7 +481,8 @@ export async function generateSldFromLayout(
             const item = await createProperSldItem(
                 candidate.sldName,
                 candidate.layoutComponent,
-                candidate.position
+                candidate.position,
+                floorPlan
             );
 
             completed++;
@@ -574,7 +575,8 @@ export async function generateSldFromLayout(
 async function createProperSldItem(
     sldName: string,
     layoutComp: LayoutComponent,
-    position: { x: number; y: number }
+    position: { x: number; y: number },
+    floorPlan: FloorPlan
 ): Promise<CanvasItem> {
     // PHASE 1.4: Respect existing sldItemId to prevent ID churn during roundtrips
     // If layout component already has a linked SLD item ID, use it; otherwise generate a new stable ID
@@ -625,8 +627,20 @@ async function createProperSldItem(
                     const spec = String(row['Capacity / Spec'] ?? row['Capacity'] ?? '');
                     return spec.includes(`${trFixed} TR`) || spec.includes(`${resolvedTr} TR`);
                 };
+                const isWindowComp = layoutComp.type === 'window_ac';
+                const isCassetteComp = layoutComp.type === 'cassette_ac';
+                const isSplitComp = layoutComp.type === 'split_ac' || layoutComp.type === 'ac_point';
+                const familyRows = props.properties.filter(row => {
+                    const cat = String(row['AC Category'] ?? '').toLowerCase();
+                    if (!cat) return true;
+                    if (isSplitComp) return !cat.includes('window') && !cat.includes('cassette');
+                    if (isWindowComp) return cat.includes('window');
+                    if (isCassetteComp) return cat.includes('cassette');
+                    return true;
+                });
+                const familyPool = familyRows.length > 0 ? familyRows : props.properties;
                 const trInPool = pool.find(matchesTr);
-                const trAnywhere = props.properties.find(matchesTr);
+                const trAnywhere = familyPool.find(matchesTr);
                 matchedRow = trInPool || trAnywhere || pool[0];
             }
             newItem.properties = [{ ...matchedRow }];
@@ -642,19 +656,21 @@ async function createProperSldItem(
     }
 
     // 3. Inject Layout Metadata
+    const roomObj = floorPlan.rooms.find(r => r.id === layoutComp.roomId);
+    const roomName = (roomObj?.name || '').trim();
+    const compLabel = (layoutComp.properties?.name || '').trim();
     newItem.properties[0] = {
         ...newItem.properties[0],
         'Quantity': '1',
         'Room': layoutComp.roomId || '',
+        ...(roomName ? { 'RoomName': roomName } : {}),
+        ...(compLabel ? { 'Label': compLabel } : {}),
         '_layoutComponentId': layoutComp.id,
         ...(resolvedTr ? { 'recommendedTR': String(resolvedTr), 'tonnage': `${resolvedTr} TR` } : {})
     };
 
     // 3b. Stamp the layout wattage onto the SLD symbol so network analysis
-    // sees the same load the floor plan totals use. The backend catalogue
-    // does not reliably carry Power for load symbols, which previously left
-    // every lighting/fan/appliance branch analyzing at 0 W until Power was
-    // hand-written onto each symbol. Layout is the single source of truth.
+    // sees the same load the floor plan totals use. Layout is the single source of truth.
     {
         const layoutDef = LAYOUT_COMPONENT_DEFINITIONS[layoutComp.type];
         const explicitWatts = Number(layoutComp.properties?.wattage);
@@ -662,6 +678,7 @@ async function createProperSldItem(
             ? (resolvedTr <= 1.0 ? 1200 : resolvedTr <= 1.5 ? 1600 : resolvedTr <= 2.0 ? 2200 : Math.round(resolvedTr * 1050))
             : 0;
         const existingPower = newItem.properties[0]?.['Power'] || newItem.properties[0]?.['Power / Sweep'] || newItem.properties[0]?.['Wattage / Spec'];
+        const defWatts = Number(layoutDef?.defaultWattage ?? 0);
         if (Number.isFinite(explicitWatts) && explicitWatts > 0) {
             newItem.properties[0] = {
                 ...newItem.properties[0],
@@ -672,14 +689,11 @@ async function createProperSldItem(
                 ...newItem.properties[0],
                 'Power': `${trWatts} W`,
             };
-        } else if (!existingPower) {
-            const defWatts = Number(layoutDef?.defaultWattage ?? 0);
-            if (Number.isFinite(defWatts) && defWatts > 0) {
-                newItem.properties[0] = {
-                    ...newItem.properties[0],
-                    'Power': `${defWatts} W`,
-                };
-            }
+        } else if (defWatts > 0 && (!existingPower || !layoutDef?.dbSubFilter || layoutComp.type === 'geyser_point')) {
+            newItem.properties[0] = {
+                ...newItem.properties[0],
+                'Power': `${defWatts} W`,
+            };
         }
     }
 
@@ -725,6 +739,8 @@ async function createProperSldItem(
                         ...initData.properties[0],
                         'Quantity': prevMeta['Quantity'] || '1',
                         'Room': prevMeta['Room'] ?? '',
+                        ...(prevMeta['RoomName'] ? { 'RoomName': prevMeta['RoomName'] } : {}),
+                        ...(prevMeta['Label'] ? { 'Label': prevMeta['Label'] } : {}),
                         '_layoutComponentId': prevMeta['_layoutComponentId'] || layoutComp.id,
                         ...(resolvedTr ? { 'recommendedTR': String(resolvedTr), 'tonnage': `${resolvedTr} TR` } : {}),
                         ...(Number.isFinite(explicitWatts) && explicitWatts > 0 ? { 'Power': `${explicitWatts} W` } : {})

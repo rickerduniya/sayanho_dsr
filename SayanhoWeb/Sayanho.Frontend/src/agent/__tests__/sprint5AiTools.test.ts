@@ -269,4 +269,108 @@ describe('Sprint 5 AI Skills, Context & Engineering Tools', () => {
         expect(placedComp?.properties?.recommendedTR).toBe('1.5');
         expect(placedComp?.properties?.wattage).toBe('1600');
     });
+
+    it('requires roomId for wallTag/doorTag, enforces external boundary walls on splits/exhausts, and seats outside_latch outside room', () => {
+        // Multi-room fixture with shared partition wall + exterior wall + interior door
+        const multiPlan: FloorPlan = {
+            id: 'plan_tag_guard',
+            name: 'Tag Guard Plan',
+            width: 600,
+            height: 400,
+            pixelsPerMeter: 50,
+            isScaleCalibrated: true,
+            walls: [
+                { id: 'w_north_bath', startPoint: { x: 0, y: 0 }, endPoint: { x: 150, y: 0 }, thickness: 10 },
+                { id: 'w_west_bath', startPoint: { x: 0, y: 0 }, endPoint: { x: 0, y: 150 }, thickness: 10 },
+                { id: 'w_part_south', startPoint: { x: 0, y: 150 }, endPoint: { x: 150, y: 150 }, thickness: 10 },
+                { id: 'w_part_east', startPoint: { x: 150, y: 0 }, endPoint: { x: 150, y: 150 }, thickness: 10 },
+                { id: 'w_living_outer', startPoint: { x: 150, y: 0 }, endPoint: { x: 400, y: 0 }, thickness: 10 },
+                { id: 'w_living_east', startPoint: { x: 400, y: 0 }, endPoint: { x: 400, y: 300 }, thickness: 10 },
+                { id: 'w_living_south', startPoint: { x: 0, y: 300 }, endPoint: { x: 400, y: 300 }, thickness: 10 },
+                { id: 'w_living_west', startPoint: { x: 0, y: 150 }, endPoint: { x: 0, y: 300 }, thickness: 10 }
+            ],
+            rooms: [
+                {
+                    id: 'bath_1',
+                    name: 'Bath-01',
+                    type: 'bathroom',
+                    polygon: [{ x: 0, y: 0 }, { x: 150, y: 0 }, { x: 150, y: 150 }, { x: 0, y: 150 }]
+                },
+                {
+                    id: 'living_1',
+                    name: 'Living',
+                    type: 'living_room',
+                    polygon: [
+                        { x: 150, y: 0 }, { x: 400, y: 0 }, { x: 400, y: 300 },
+                        { x: 0, y: 300 }, { x: 0, y: 150 }, { x: 150, y: 150 }
+                    ]
+                }
+            ],
+            doors: [
+                { id: 'door_bath', position: { x: 80, y: 150 }, width: 40, wallId: 'w_part_south', rotation: 0, type: 'single' }
+            ],
+            windows: [],
+            stairs: [],
+            components: [],
+            connections: [],
+            textItems: [],
+            viewportX: 0,
+            viewportY: 0,
+            scale: 1
+        };
+        useLayoutStore.setState({ floorPlans: [multiPlan], activeFloorPlanId: multiPlan.id });
+
+        // Missing roomId when wallTag is supplied must fail
+        const noRoomRes = layoutAgentTools.placeComponent({
+            type: 'exhaust_fan',
+            wallTag: 'W1',
+            offsetRatio: 0.5
+        });
+        expect(noRoomRes.error).toContain('roomId is required');
+
+        // Placing split_ac or exhaust_fan on internal partition wall (w_part_south) must fail when external walls exist
+        const partWall = layoutAgentTools.placeComponent({
+            type: 'split_ac',
+            roomId: 'bath_1',
+            wallTag: 'W4', // let's verify exact tag dynamically from buildPlanTagMaps-compatible geometry
+            offsetRatio: 0.5
+        });
+        expect(partWall.error).toBeDefined();
+
+        const geom = layoutAgentTools.getPlanGeometry(multiPlan.id);
+        const bathGeom = geom.rooms.find((r: any) => r.roomId === 'bath_1');
+        const internalBathWall = bathGeom.walls.find((w: any) => !w.isExternal);
+        const extBathWall = bathGeom.walls.find((w: any) => w.isExternal);
+        expect(internalBathWall).toBeDefined();
+        expect(extBathWall).toBeDefined();
+
+        const rejectedPartition = layoutAgentTools.placeComponent({
+            type: 'exhaust_fan',
+            roomId: 'bath_1',
+            wallTag: internalBathWall.tag,
+            offsetRatio: 0.5
+        });
+        expect(rejectedPartition.error).toContain('external boundary wall');
+
+        const acceptedExt = layoutAgentTools.placeComponent({
+            type: 'exhaust_fan',
+            roomId: 'bath_1',
+            wallTag: extBathWall.tag,
+            offsetRatio: 0.5,
+            label: 'Bath Exhaust'
+        });
+        expect(acceptedExt.error).toBeUndefined();
+        expect(acceptedExt.roomId).toBe('bath_1');
+
+        // Outside_latch switchboard on bath_1 door MUST land outside bath_1 (inside living_1)
+        const sbOutside = layoutAgentTools.placeComponent({
+            type: 'point_switch_board',
+            roomId: 'bath_1',
+            doorTag: bathGeom.doors[0].tag,
+            doorSide: 'outside_latch',
+            label: 'Bath-01 SB (Outside)'
+        });
+        expect(sbOutside.error).toBeUndefined();
+        expect(sbOutside.roomId).toBe('living_1');
+    });
 });
