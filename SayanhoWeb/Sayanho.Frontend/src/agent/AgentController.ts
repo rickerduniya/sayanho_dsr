@@ -96,6 +96,7 @@ export interface AgentHooks {
     beforeToolCall: (tool: string, args: any) => Promise<boolean>;
     afterToolCall: (tool: string, result: any) => void;
     onAssistantText: (text: string) => void;
+    onNote?: (message: string) => void;
     /** Blocks until the user answers. Resolves {approved:false} if they reject or stop. */
     requestReview: (name: string, summary: string) => Promise<ReviewDecision>;
 }
@@ -378,6 +379,11 @@ export class AgentController {
                 // the model's full reasoning, so keep it on the event and let the
                 // UI shorten it at render time.
                 this.log('thought', trimmed);
+            },
+
+            onNote: (message: string) => {
+                const trimmed = (message || '').trim();
+                if (trimmed) this.log('info', trimmed);
             },
 
             requestReview: (name: string, summary: string) => {

@@ -8,8 +8,7 @@ appliesTo: sld
 
 ## Before you connect anything
 
-Call `get_diagram_state_json` and read the real `connectionPointKeys` for every
-item you are about to touch. Point keys are **not** guessable:
+Use the exact `connectionPointKeys` / `ports` shown in your Phase-2 handoff inventory (or call `get_diagram_state_json` after adding new items, resizing a board's `Way`, or inspecting existing connectors). Point keys are **not** guessable:
 
 - A `Point Switch Board` exposes `in`, `out1` … `out9`.
 - An `SPN DB` exposes `in`, `out1` … `outN` where N comes from its Way (`2+N`).
@@ -208,7 +207,7 @@ unfed loads as complete.
 
 ## Extended SLD Connection Keys & Rules (CPWD Commercial, Equipment & Separated Fans)
 
-When `get_diagram_state_json` reveals commercial equipment, separated fans, or protection items, follow these exact port keys and phase rules:
+When checking dynamic multi-way port names (`out1_Red Phase`, `in1`, etc.), inspect your Phase-2 inventory or call `get_diagram_state_json` rather than guessing.
 
 | Item Name | Input Key(s) | Output Key(s) | Upstream Feeder Rule |
 |---|---|---|---|
@@ -231,4 +230,4 @@ When `get_diagram_state_json` reveals commercial equipment, separated fans, or p
 | `Cable Tray` | `in` | `out` | Structural cable containment node along corridor/shaft runs |
 | `Fire Alarm System` | `in` (230 V 1-Ph) | `out1`, `out2` | Feed FACP `in` from essential/UPS 1-Ph way; loop `out1`/`out2` to zone detectors/hooters if present |
 
-**Tip:** Always confirm dynamic multi-way port names (`out1_Red Phase`, `in1`, etc.) from `get_diagram_state_json` rather than guessing.
+**Tip:** Always confirm dynamic multi-way port names (`out1_Red Phase`, `in1`, etc.) from your Phase-2 inventory or `get_diagram_state_json` rather than guessing.

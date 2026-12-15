@@ -23,6 +23,12 @@ import {
     ToolFailureInfo
 } from '../agent/turnHeuristics';
 import { prepareSldBatchOperations } from '../agent/sldOperations';
+import { AgentPhase, getToolsForPhase } from '../agent/toolSets';
+import {
+    SLD_SYSTEM_PROMPT,
+    buildSldPhaseHandoffMessage,
+    collectSldHandoffInput
+} from '../agent/buildSldPhaseContext';
 import type { AgentHooks } from '../agent/AgentController';
 import { API_URL as BACKEND_API_URL } from '../config/api';
 
@@ -296,6 +302,7 @@ export class ChatService {
     private cachedContentName: string | null = null;
     private cachedModelName: string | null = null;
     private cachedToolMode: boolean | null = null;
+    private cachedPhase: AgentPhase | null = null;
     private activeAbortController: AbortController | null = null;
 
     cancelActiveRequest(): void {
@@ -346,12 +353,22 @@ export class ChatService {
      */
     private imageRequestBudget = Number.POSITIVE_INFINITY;
     private pendingPreviewImage: { caption: string; dataUri: string } | null = null;
-    private sldPhaseStarted = false;
+    private currentPhase: AgentPhase = 'all';
+    private runGoal: string = '';
+    private userReviewNotes: string[] = [];
     private lastRunOutcome: 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' | 'repeated_tool_failure' = 'completed';
     private lastRunFailureReason: string | null = null;
 
     constructor() {
         this.reset();
+    }
+
+    getCurrentPhase(): AgentPhase {
+        return this.currentPhase;
+    }
+
+    getActiveToolNames(): string[] {
+        return this.getGeminiTools().map(t => t.name);
     }
 
     getLastRunOutcome(): 'completed' | 'max_turns_reached' | 'max_calls_reached' | 'stopped' | 'repeated_tool_failure' {
@@ -370,19 +387,8 @@ export class ChatService {
         this.agentHooks = hooks;
     }
 
-    reset() {
-        this.history = [];
-        this.loadedSkills = new Set<string>();
-        this.cachedContentName = null;
-        this.cachedModelName = null;
-        this.cachedToolMode = null;
-        this.cancelActiveRequest();
-        this.imageRequestBudget = Number.POSITIVE_INFINITY;
-        this.pendingPreviewImage = null;
-        this.sldPhaseStarted = false;
-        this.lastRunOutcome = 'completed';
-        this.lastRunFailureReason = null;
-        this.staticSystemPrompt = `You are the design agent for Sayanho, an electrical design application with two linked views:
+    private buildDefaultSystemPrompt(): string {
+        return `You are the design agent for Sayanho, an electrical design application with two linked views:
 
 - LAYOUT: an architectural floor plan where physical devices are placed in rooms.
 - SLD: the single-line schematic where those same devices are wired together.
@@ -468,6 +474,24 @@ automated wall and room detection, which can be wrong.
 
 Before your first tool call in a turn, give a 1-3 bullet 'Approach'. Keep prose
 short; the user watches a live action log, so do not narrate every call.`;
+    }
+
+    reset() {
+        this.history = [];
+        this.loadedSkills = new Set<string>();
+        this.cachedContentName = null;
+        this.cachedModelName = null;
+        this.cachedToolMode = null;
+        this.cachedPhase = null;
+        this.cancelActiveRequest();
+        this.imageRequestBudget = Number.POSITIVE_INFINITY;
+        this.pendingPreviewImage = null;
+        this.currentPhase = 'all';
+        this.runGoal = '';
+        this.userReviewNotes = [];
+        this.lastRunOutcome = 'completed';
+        this.lastRunFailureReason = null;
+        this.staticSystemPrompt = this.buildDefaultSystemPrompt();
 
         // Initialize history with ONLY static system prompt to enable prefix caching
         this.history = [{ role: 'system', content: this.staticSystemPrompt }];
@@ -582,6 +606,23 @@ short; the user watches a live action log, so do not narrate every call.`;
 
         this.lastRunOutcome = 'completed';
         this.lastRunFailureReason = null;
+        if (this.history.length <= 1) {
+            this.runGoal = content.split(/\r?\n---\r?\n/)[0].trim();
+            this.userReviewNotes = [];
+            if (this.agentHooks) {
+                const layoutState = useLayoutStore.getState();
+                const plansWithRooms = layoutState.floorPlans.filter(p => p.rooms.length > 0);
+                const activeSheets = this.diagramCallbacks?.getSheets?.() || this.currentSheets;
+                const sldHasItems = activeSheets.some(s => s.canvasItems.length > 0);
+                this.currentPhase = (plansWithRooms.length === 1 && !sldHasItems) ? 'layout' : 'all';
+            } else {
+                this.currentPhase = 'all';
+            }
+            this.staticSystemPrompt = this.buildDefaultSystemPrompt();
+            if (this.history[0]?.role === 'system') {
+                this.history[0].content = this.staticSystemPrompt;
+            }
+        }
         const userMessage: ChatMessage = { role: 'user', content: finalContent };
         if (images && images.length > 0) {
             userMessage.images = images;
@@ -646,6 +687,7 @@ short; the user watches a live action log, so do not narrate every call.`;
                     this.cachedContentName = null;
                     this.cachedModelName = null;
                     this.cachedToolMode = null;
+                    this.cachedPhase = null;
                     const latestSheets = this.diagramCallbacks?.getSheets?.() || this.currentSheets;
                     await this.initializeContext(latestSheets);
 
@@ -750,6 +792,8 @@ short; the user watches a live action log, so do not narrate every call.`;
 
                 // Handle all tool calls
                 const turnFailures: ToolFailureInfo[] = [];
+                let sldBuildSucceededPlanId: string | null | undefined = undefined;
+                let reviewRejectedThisTurn = false;
                 for (let idx = 0; idx < toolCalls.length; idx++) {
                     const toolCall = toolCalls[idx];
                     if (toolCallsExecuted >= maxCalls) {
@@ -803,6 +847,19 @@ short; the user watches a live action log, so do not narrate every call.`;
 
                     this.agentHooks?.afterToolCall(toolCall.function.name, result);
 
+                    if (
+                        toolCall.function.name === 'layout_build_sld' &&
+                        !parseError &&
+                        result &&
+                        !result.error &&
+                        Number(result.sheetItemCount ?? 0) > 0
+                    ) {
+                        sldBuildSucceededPlanId = typeof args?.planId === 'string' ? args.planId : null;
+                    }
+                    if (toolCall.function.name === 'request_review' && result?.approved === false) {
+                        reviewRejectedThisTurn = true;
+                    }
+
                     const errInfo = extractToolErrorSignature(toolCall.function.name, result);
                     if (errInfo) {
                         turnFailures.push({ toolName: toolCall.function.name, ...errInfo });
@@ -817,8 +874,6 @@ short; the user watches a live action log, so do not narrate every call.`;
                     } as any);
                     toolCallsExecuted += 1;
                 }
-
-                this.flushPendingPreviewImage();
 
                 const failureUpdate = updateFailureTracker(failureTracker, turnFailures);
                 failureTracker = failureUpdate.next;
@@ -837,6 +892,28 @@ short; the user watches a live action log, so do not narrate every call.`;
                     this.agentHooks?.onAssistantText(abortMsg);
                     return [...this.history];
                 }
+
+                const layoutState = useLayoutStore.getState();
+                const builtPlanId = sldBuildSucceededPlanId ?? layoutState.activeFloorPlanId;
+                const hasRemainingUnplacedPlan = layoutState.floorPlans.length > 1 && layoutState.floorPlans.some(
+                    p => p.id !== builtPlanId && p.rooms.length > 0 && p.components.length === 0
+                );
+                const shouldHandoffToSld =
+                    Boolean(this.agentHooks) &&
+                    sldBuildSucceededPlanId !== undefined &&
+                    this.currentPhase !== 'sld' &&
+                    !reviewRejectedThisTurn &&
+                    !hasRemainingUnplacedPlan &&
+                    currentTurn < maxTurns;
+
+                if (shouldHandoffToSld) {
+                    this.performSldPhaseHandoff(sldBuildSucceededPlanId ?? undefined);
+                    failureTracker = INITIAL_FAILURE_TRACKER;
+                    response = await this.callWithThrottleAndRetry(() => callProvider(false), requestsPerMinute, retryOnError, maxRetryAttempts);
+                    continue;
+                }
+
+                this.flushPendingPreviewImage();
 
                 const systemNotes: string[] = [];
                 if (deferredCallCount > 0) {
@@ -1130,12 +1207,47 @@ short; the user watches a live action log, so do not narrate every call.`;
      * first few turns, and replaying it on every turn of a long run is the most
      * expensive thing in the request.
      */
+    private performSldPhaseHandoff(planId?: string): void {
+        const layoutState = useLayoutStore.getState();
+        const sheets = this.diagramCallbacks?.getSheets?.() || useStore.getState().sheets || this.currentSheets;
+        const activeSheetId = this.diagramCallbacks?.getActiveSheetId?.() ?? useStore.getState().activeSheetId ?? null;
+        const handoffInput = collectSldHandoffInput({
+            originalGoal: this.runGoal,
+            plans: layoutState.floorPlans,
+            activePlanId: planId ?? layoutState.activeFloorPlanId ?? undefined,
+            sheets,
+            activeSheetId,
+            userReviewNotes: [...this.userReviewNotes],
+            connectionRulesSkillText: getSkill('connection-rules')?.content || ''
+        });
+        const handoffText = buildSldPhaseHandoffMessage(handoffInput);
+
+        this.currentPhase = 'sld';
+        this.staticSystemPrompt = SLD_SYSTEM_PROMPT;
+        this.cachedContentName = null;
+        this.cachedPhase = null;
+        this.pendingPreviewImage = null;
+        this.loadedSkills = new Set(['connection-rules']);
+        this.history = [
+            { role: 'system', content: SLD_SYSTEM_PROMPT },
+            { role: 'user', content: handoffText }
+        ];
+
+        const toolCount = this.getGeminiTools().length;
+        this.agentHooks?.onNote?.(
+            `Phase handoff → SLD (${this.history.length} msgs, ${toolCount} tools, images disabled; ${handoffInput.sldItems.length} SLD items across ${handoffInput.rooms.length} room(s))`
+        );
+    }
+
     private shouldSendImages(): boolean {
-        return this.imageRequestBudget > 0;
+        return this.imageRequestBudget > 0 && this.currentPhase !== 'sld';
     }
 
     private flushPendingPreviewImage(): void {
-        if (!this.pendingPreviewImage) return;
+        if (!this.pendingPreviewImage || this.currentPhase === 'sld') {
+            this.pendingPreviewImage = null;
+            return;
+        }
         this.history.push({
             role: 'user',
             content: this.pendingPreviewImage.caption,
@@ -1208,11 +1320,13 @@ short; the user watches a live action log, so do not narrate every call.`;
 
     private async callGemini(apiKey: string, model: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const currentToolMode = !!this.agentHooks;
-        if (this.cachedModelName !== model || this.cachedToolMode !== currentToolMode) {
+        const currentPhase = this.currentPhase;
+        if (this.cachedModelName !== model || this.cachedToolMode !== currentToolMode || this.cachedPhase !== currentPhase) {
             this.cachedContentName = null;
             this.cacheUnavailable = false;
             this.cachedModelName = model;
             this.cachedToolMode = currentToolMode;
+            this.cachedPhase = currentPhase;
         }
 
         // 1. Try to use or create cached content for Static Prompt + Tools.
@@ -1711,23 +1825,18 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return layoutAgentTools.suggestPositionsBatch(args.requests, args.planId);
 
             case 'layout_place_component':
-                this.sldPhaseStarted = false;
                 return layoutAgentTools.placeComponent(args);
 
             case 'layout_place_components':
-                this.sldPhaseStarted = false;
                 return layoutAgentTools.placeComponents(args.components, args.planId);
 
             case 'layout_update_component':
-                this.sldPhaseStarted = false;
                 return layoutAgentTools.updateComponent(args);
 
             case 'layout_update_components':
-                this.sldPhaseStarted = false;
                 return layoutAgentTools.updateComponents(args.updates, args.planId);
 
             case 'layout_delete_component':
-                this.sldPhaseStarted = false;
                 return layoutAgentTools.deleteComponent(args.id, args.planId);
 
             case 'layout_add_text':
@@ -1746,9 +1855,8 @@ short; the user watches a live action log, so do not narrate every call.`;
                 return layoutAgentTools.setRoomInfo(args);
 
             case 'layout_set_rooms_info': {
-                this.sldPhaseStarted = false;
                 const res = layoutAgentTools.setRoomsInfo(args.rooms, args.planId);
-                if (res && !res.error && this.shouldSendImages() && !this.sldPhaseStarted) {
+                if (res && !res.error && this.shouldSendImages()) {
                     const state = useLayoutStore.getState();
                     const plan = args.planId
                         ? state.floorPlans.find(p => p.id === args.planId)
@@ -1772,13 +1880,13 @@ short; the user watches a live action log, so do not narrate every call.`;
                     ? state.floorPlans.find(p => p.id === args.planId)
                     : state.getCurrentFloorPlan();
                 if (!plan) return { error: 'No active floor plan found.' };
-                if (!this.shouldSendImages() || this.sldPhaseStarted) {
+                if (!this.shouldSendImages() || this.currentPhase === 'sld') {
                     return {
                         ok: true,
                         planId: plan.id,
                         roomId: args.roomId ?? null,
                         skippedImage: true,
-                        reason: this.sldPhaseStarted
+                        reason: this.currentPhase === 'sld'
                             ? 'SLD phase already started; layout preview skipped to preserve prompt cache.'
                             : 'Image attachment budget exhausted; proceed with layout_validate and SLD steps.'
                     };
@@ -1811,13 +1919,8 @@ short; the user watches a live action log, so do not narrate every call.`;
             case 'layout_get_load_summary':
                 return layoutAgentTools.getLoadSummary(args.planId);
 
-            case 'layout_build_sld': {
-                const res = await layoutAgentTools.buildSldFromLayout({ planId: args.planId, autoWire: false });
-                if (res && !res.error) {
-                    this.sldPhaseStarted = true;
-                }
-                return res;
-            }
+            case 'layout_build_sld':
+                return await layoutAgentTools.buildSldFromLayout({ planId: args.planId, autoWire: false });
 
             case 'layout_arrange_sld':
                 return layoutAgentTools.arrangeSld(args.gapFactor);
@@ -1865,7 +1968,9 @@ short; the user watches a live action log, so do not narrate every call.`;
                 success: true,
                 name: skill.name,
                 alreadyLoaded: true,
-                note: 'Already provided earlier in this conversation — re-read it from the history rather than reloading.'
+                note: (skill.name === 'connection-rules' && this.currentPhase === 'sld')
+                    ? 'Already pre-loaded in your Phase-2 handoff message — re-read it from there rather than reloading.'
+                    : 'Already provided earlier in this conversation — re-read it from the history rather than reloading.'
             };
         }
 
@@ -1903,6 +2008,9 @@ short; the user watches a live action log, so do not narrate every call.`;
         const rawFeedback = typeof decision === 'object' ? (decision?.feedback || '') : '';
         const userFeedback = String(rawFeedback || '').trim().slice(0, 2000);
         if (approved) {
+            if (userFeedback) {
+                this.userReviewNotes.push(`[${milestone}] ${userFeedback}`);
+            }
             return userFeedback
                 ? { approved: true, userFeedback, note: `User approved with this comment — follow it before continuing: "${userFeedback}"` }
                 : { approved: true, note: 'User approved. Continue to the next phase.' };
@@ -3127,11 +3235,11 @@ short; the user watches a live action log, so do not narrate every call.`;
     private getGeminiTools() {
         const all = this.buildAllTools();
 
-        // During a supervised design run, hide the tools the workflow never uses.
-        // See TOOLS_EXCLUDED_FROM_DESIGN_RUNS: a smaller declaration list measurably
-        // improves Gemini's function-calling reliability and saves prompt tokens.
+        // During a supervised design run, hide the tools the workflow never uses,
+        // and restrict to the active phase ('layout' vs 'sld') when applicable.
         if (!this.agentHooks) return all;
-        return all.filter(t => !TOOLS_EXCLUDED_FROM_DESIGN_RUNS.has(t.name));
+        const designTools = all.filter(t => !TOOLS_EXCLUDED_FROM_DESIGN_RUNS.has(t.name));
+        return getToolsForPhase(designTools, this.currentPhase);
     }
 
     private buildAllTools() {
