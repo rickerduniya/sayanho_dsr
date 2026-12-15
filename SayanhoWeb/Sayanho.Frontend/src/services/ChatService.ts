@@ -1110,12 +1110,10 @@ short; the user watches a live action log, so do not narrate every call.`;
     private async callOpenRouter(apiKey: string, model: string, baseUrl: string, extraHeaders?: any, reasoning?: any, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model: model,
-            messages: this.buildOpenAiMessages()
+            messages: this.buildOpenAiMessages(),
+            tools: this.getOpenAiTools(),
+            tool_choice: disableTools ? "none" : "auto"
         };
-        if (!disableTools) {
-            body.tools = this.getOpenAiTools();
-            body.tool_choice = "auto";
-        }
         if (reasoning) body.reasoning = reasoning;
 
         const response = await axios.post(`${baseUrl}/chat/completions`, body, {
@@ -1351,12 +1349,10 @@ short; the user watches a live action log, so do not narrate every call.`;
     private async callBai(apiKey: string, model: string, baseUrl: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model,
-            messages: this.buildOpenAiMessages()
+            messages: this.buildOpenAiMessages(),
+            tools: this.getOpenAiTools(),
+            tool_choice: disableTools ? 'none' : 'auto'
         };
-        if (!disableTools) {
-            body.tools = this.getOpenAiTools();
-            body.tool_choice = 'auto';
-        }
         const response = await axios.post(
             `${this.normalizeBaseUrl(baseUrl, 'https://api.b.ai/v1')}/chat/completions`,
             body,
@@ -1399,12 +1395,10 @@ short; the user watches a live action log, so do not narrate every call.`;
     private async callOrcaRouter(apiKey: string, model: string, baseUrl: string, reasoningEffort?: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model,
-            messages: this.buildOpenAiMessages()
+            messages: this.buildOpenAiMessages(),
+            tools: this.getOpenAiTools(),
+            tool_choice: disableTools ? 'none' : 'auto'
         };
-        if (!disableTools) {
-            body.tools = this.getOpenAiTools();
-            body.tool_choice = 'auto';
-        }
         // Only sent when the user enables it in AI Settings. Non-reasoning
         // models ignore it; reasoning families (o-series, Claude, Gemini
         // thinking, Grok) use it to size the hidden thinking pass.
@@ -1460,12 +1454,10 @@ short; the user watches a live action log, so do not narrate every call.`;
     private async callZai(apiKey: string, model: string, baseUrl: string, thinking?: string, reasoningEffort?: string, signal?: AbortSignal, disableTools: boolean = false): Promise<any> {
         const body: any = {
             model,
-            messages: this.buildOpenAiMessages()
+            messages: this.buildOpenAiMessages(),
+            tools: this.getOpenAiTools(),
+            tool_choice: disableTools ? 'none' : 'auto'
         };
-        if (!disableTools) {
-            body.tools = this.getOpenAiTools();
-            body.tool_choice = 'auto';
-        }
         if (thinking) body.thinking = { type: thinking };
         // GLM-5.2+ only; other models would not know this field, so it stays
         // off unless explicitly enabled.
