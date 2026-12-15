@@ -276,12 +276,18 @@ describe('switch-board opening clearance', () => {
         return plan;
     };
 
-    it('covers switch boards and distribution boards, nothing else', () => {
+    it('covers switchboards, sockets, switchgear, and distribution boards, nothing else', () => {
         expect(needsOpeningClearance('point_switch_board')).toBe(true);
         expect(needsOpeningClearance('avg_5a_switch_board')).toBe(true);
+        expect(needsOpeningClearance('power_socket_16a')).toBe(true);
+        expect(needsOpeningClearance('industrial_socket_32a')).toBe(true);
         expect(needsOpeningClearance('spn_db')).toBe(true);
         expect(needsOpeningClearance('htpn_db')).toBe(true);
         expect(needsOpeningClearance('vtpn_db')).toBe(true);
+        expect(needsOpeningClearance('main_switch')).toBe(true);
+        expect(needsOpeningClearance('mccb_enclosure')).toBe(true);
+        expect(needsOpeningClearance('rccb')).toBe(true);
+        expect(needsOpeningClearance('air_circulator')).toBe(true);
         expect(needsOpeningClearance('tube_light')).toBe(false);
         expect(needsOpeningClearance('bulb')).toBe(false);
         expect(needsOpeningClearance('ac_point')).toBe(false);

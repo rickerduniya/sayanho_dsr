@@ -1078,15 +1078,21 @@ export function checkWallSeating(
  * to fix to, and it blocks the leaf. DBs mount under the wall line but never
  * on an opening.
  */
-export const OPENING_CLEAR_TYPES: ReadonlySet<string> = new Set([
-    'point_switch_board',
-    'avg_5a_switch_board',
-    'spn_db',
-    'htpn_db',
-    'vtpn_db'
+const DOOR_AND_WINDOW_BLOCKED_TYPES = new Set([
+    'point_switch_board', 'spn_db', 'htpn_db', 'vtpn_db',
+    'main_switch', 'changeover_switch', 'mccb_enclosure', 'rccb', 'air_circulator'
 ]);
 
-/** True when a type must sit on clear wall, off every door/window span. */
+const DOOR_ONLY_BLOCKED_TYPES = new Set([
+    'avg_5a_switch_board', 'power_socket_16a', 'industrial_socket_32a'
+]);
+
+export const OPENING_CLEAR_TYPES: ReadonlySet<string> = new Set([
+    ...DOOR_AND_WINDOW_BLOCKED_TYPES,
+    ...DOOR_ONLY_BLOCKED_TYPES
+]);
+
+/** True when a type must clear at least doors (or both doors and windows) in 3D elevation. */
 export function needsOpeningClearance(type: string): boolean {
     return OPENING_CLEAR_TYPES.has(type);
 }
@@ -1119,15 +1125,6 @@ export function planOpenings(plan: FloorPlan): WallOpening[] {
         }))
     ];
 }
-
-const DOOR_AND_WINDOW_BLOCKED_TYPES = new Set([
-    'point_switch_board', 'spn_db', 'htpn_db', 'vtpn_db',
-    'main_switch', 'changeover_switch', 'mccb_enclosure', 'rccb', 'air_circulator'
-]);
-
-const DOOR_ONLY_BLOCKED_TYPES = new Set([
-    'avg_5a_switch_board', 'power_socket_16a', 'industrial_socket_32a'
-]);
 
 /**
  * Returns only the openings that physically block `type` in 3D elevation.

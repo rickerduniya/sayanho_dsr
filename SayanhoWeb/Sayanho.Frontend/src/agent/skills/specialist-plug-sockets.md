@@ -35,6 +35,8 @@ Scan each room in the floor plan image for these exact appliance & furniture anc
 
 ## 3. Complete Room-by-Room Placement Matrix (All Building Types)
 
+> **Direct Placement Rule**: Identify the target furniture/counter wall `W#` on the Tagged Working Plan and pass `wallTag: "W#"` + `offsetRatio` (`0.0–1.0`) directly to `layout_place_components` (never guess raw pixel coordinates).
+
 | Room Type | `avg_5a_switch_board` (6A) | `power_socket_16a` (16A) | Exact Ergonomic Position |
 |---|---|---|---|
 | `bedroom` | **1** (`<= 14 m²`) / **2** (`> 14 m²`) | Optional (1 for iron/heater if requested) | Primary: **bedside headboard wall** (low, ~0.5–0.6 m height). Secondary: **opposite wall** (TV/desk/iron). |

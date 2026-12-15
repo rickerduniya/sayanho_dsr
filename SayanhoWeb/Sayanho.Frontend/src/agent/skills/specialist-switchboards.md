@@ -39,12 +39,12 @@ For every room, inspect the door(s) in the floor plan image:
 ## 3. Placement Decision Trees (By Room & Condition)
 
 ### A. Standard Dry Rooms (`bedroom`, `living_room`, `dining`, `kitchen`, `office`, `foyer`, `dressing`, `pooja`, `storage`, `utility`, `laundry`, `pantry`)
-- **Primary Board**: Inside the room, on the **latch side** of the primary entry door (`~150 mm` from jamb, `1.2–1.35 m` height). Use `purpose: "beside_door"` (or the latch-side wall if no door is detected).
+- **Primary Board**: Inside the room, on the **latch side** of the primary entry door (`~150 mm` from jamb, `1.2–1.35 m` height). Read the door's `D#` pill on the Tagged Working Plan and place via `doorTag: "D#"` + `doorSide: "inside_latch"` (if the Layer 6 visual preview shows it landed behind the drawn door swing arc, flip to `doorSide: "inside_hinge"` or place directly via `wallTag` + `offsetRatio`).
 - **Kitchen Specific**: Keep `point_switch_board` on the dry entry wall latch side, **`>= 0.6 m` clear of the sink** and clear of the gas hob flame/heat.
 
 ### B. Wet Rooms (`bathroom`, `toilet`) — HARD SAFETY RULE
 - **NEVER** place a `point_switch_board` inside a `bathroom` or `toilet` polygon (moisture + wet hands electrocution hazard under IS 732 / NBC 2016).
-- **ALWAYS** place the bathroom/toilet `point_switch_board` **OUTSIDE** the wet room, on the adjacent corridor or bedroom wall right next to the bathroom door latch side.
+- **ALWAYS** place the bathroom/toilet `point_switch_board` **OUTSIDE** the wet room via `doorTag: "D#"` + `doorSide: "outside_latch"` (this automatically seats it on the exterior corridor/bedroom face next to the bathroom door jamb; flip to `"outside_hinge"` if the visual preview shows it on the wrong jamb).
 - Give it an unmistakable label: e.g., `"Bath 1 SB (Outside)"` or `"Toilet SB (Outside)"`.
 - *(Note: This single outside board controls the bathroom `bulb`, `exhaust_fan`, and sits alongside the 20A DP geyser control switch.)*
 
@@ -59,7 +59,7 @@ For every room, inspect the door(s) in the floor plan image:
 - **Commercial Rooms (`office`, `conference_hall`, `classroom_lab`, `server_it_room`)**: Place main switchboard / lighting control panel at the primary entry door latch side (for `classroom_lab`, near the teacher's podium/front door).
 
 ### E. Entrance Call Bell (`call_bell`)
-- Place **1 total per dwelling** outside the **main entrance door on the latch side** (bell push outside; bell chime inside living/foyer wired to the foyer/living `point_switch_board`).
+- Place **1 total per dwelling** outside the **main entrance door on the latch side** via `doorTag: "D#"` + `doorSide: "outside_latch"` (bell push outside; bell chime inside living/foyer wired to the foyer/living `point_switch_board`).
 - Never place call bells on internal bedroom or bathroom doors.
 
 ---

@@ -1031,12 +1031,12 @@ short; the user watches a live action log, so do not narrate every call.`;
         this.pendingPreviewImage = null;
     }
 
-    private shouldIncludeMessageImages(msg: ChatMessage, msgIndex: number): boolean {
+    private shouldIncludeMessageImages(msg: ChatMessage, msgIndex: number, history: ChatMessage[] = this.history): boolean {
         if (!this.shouldSendImages() || !msg.images || msg.images.length === 0) return false;
         if (msg.imageKind !== 'tagged_preview') return true; // always keep base floor plan
         // Keep only the single most recent tagged_preview message
-        for (let i = this.history.length - 1; i > msgIndex; i--) {
-            if (this.history[i].imageKind === 'tagged_preview') return false;
+        for (let i = history.length - 1; i > msgIndex; i--) {
+            if (history[i].imageKind === 'tagged_preview') return false;
         }
         return true;
     }
@@ -1185,7 +1185,7 @@ short; the user watches a live action log, so do not narrate every call.`;
             }
 
             // Image content
-            if (msg.role === 'user' && this.shouldIncludeMessageImages(msg, idx)) {
+            if (msg.role === 'user' && this.shouldIncludeMessageImages(msg, idx, history)) {
                 msg.images!.forEach(imgDataUri => {
                     const matches = imgDataUri.match(/^data:([^;]+);base64,(.+)$/);
                     if (matches && matches.length === 3) {

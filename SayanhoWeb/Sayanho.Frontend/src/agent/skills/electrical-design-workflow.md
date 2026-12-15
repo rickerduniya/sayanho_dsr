@@ -69,35 +69,40 @@ Electrical layout making is your **top-priority job**. On every room, inspect th
 
 Work strictly in layer order. Load each layer's specialist skill via `load_skill` right before placing that layer, pass its Self-Check Gate, and batch aggressively (`layout_suggest_positions_batch` + `layout_place_components`).
 
+> **Vision-First Tag Placement (Default after `layout_set_rooms_info`)**: The Tagged Working Plan stamps deterministic `W1..Wn` wall tags and `D1..Dn` door tags onto the floor plan image. **Prefer direct tag placement** over coordinate guessing:
+> - **Wall-mounted fittings** (lights, sockets, ACs, exhausts, geysers, DBs): pass `wallTag: "W#"` + `offsetRatio: 0.0–1.0` (e.g. `0.5` for center, `0.25`/`0.75` for balanced pairs) along with `roomId`.
+> - **Door-adjacent fittings** (switchboards, call bells): pass `doorTag: "D#"` + `doorSide: "inside_latch" | "outside_latch" | "inside_hinge" | "outside_hinge"`.
+> - **Ceiling fittings** (fans, commercial LED panels): use `layout_suggest_positions_batch` (`purpose: "ceiling"`) or `layout_suggest_led_grid`.
+
 ### Layer 1 — Fans & Ventilation (`load_skill("specialist-fans-ventilation")`)
-- Place ceiling fans (`bldc_ceiling_fan` default) **first** so 1200 mm fan sweeps define ceiling geometry and strobe-free zones.
-- Place `exhaust_fan` on **external boundary walls only** (`purpose: "external_wall"`) in bathrooms, toilets, and kitchens.
+- Place ceiling fans (`bldc_ceiling_fan` default) **first** via `purpose: "ceiling"` so 1200 mm fan sweeps define ceiling geometry and strobe-free zones.
+- Place `exhaust_fan` on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio` (farthest from entry door) in bathrooms, toilets, and kitchens.
 
 ### Layer 2 — Lighting (`load_skill("specialist-lighting")`)
-- Score each room's walls visually (avoid window walls, wardrobe walls, crowded door walls) and place residential wall-mounted `tube_light`, `bulb`, or weatherproof `led_bulkhead` fixtures (**never on the ceiling**).
+- Score each room's `W#` walls visually on the Tagged Working Plan and place residential wall-mounted `tube_light`, `bulb`, or weatherproof `led_bulkhead` fixtures via `wallTag` + `offsetRatio` (**never on the ceiling**).
 - For commercial/institutional false-ceiling rooms, load `cpwd-commercial-systems` and call `layout_suggest_led_grid`.
 
 ### Layer 3 — Point Switch Boards & Call Bell (`load_skill("specialist-switchboards")`)
 - Count **actual placed** Layer 1 + Layer 2 loads per room (`max(ceil(loads / 9), ceil(watts / 800))`).
-- Inspect door swing arcs visually and place `point_switch_board` on the **latch side** (NEVER hinge side behind an open door).
-- For `bathroom` and `toilet`, ALWAYS place the switchboard **OUTSIDE** next to the door latch.
-- Place `call_bell` outside the main entrance door on the latch side.
+- Inspect door swing arcs visually and place `point_switch_board` via `doorTag` + `doorSide: "inside_latch"` (NEVER hinge side behind an open door).
+- For `bathroom` and `toilet`, ALWAYS place the switchboard **OUTSIDE** via `doorTag` + `doorSide: "outside_latch"`.
+- Place `call_bell` outside the main entrance door via `doorTag` + `doorSide: "outside_latch"`.
 
 ### Layer 4 — Plug Points & Sockets (`load_skill("specialist-plug-sockets")`)
-- Place `avg_5a_switch_board` (6A) and `power_socket_16a` (16A) at visually identified occupant furniture zones (bedside headboard, TV wall opposite sofa, kitchen counter `>= 0.6 m` clear of sink & hob, study desk). **0** general sockets in wet rooms.
+- Place `avg_5a_switch_board` (6A) and `power_socket_16a` (16A) via `wallTag` + `offsetRatio` at visually identified occupant furniture zones (bedside headboard, TV wall opposite sofa, kitchen counter `>= 0.6 m` clear of sink & hob, study desk). **0** general sockets in wet rooms.
 - Decide circuit routing: dedicated `SPN DB` way by default, **or** `Point Switch Board` internal bars when no spare SPN DB way exists or no SPN DB is nearby (strictly within `<= 9` outputs & `<= 800 W`; never for 16A/AC/geyser).
 
 ### Layer 5 — Dedicated Heavy Appliances (`load_skill("specialist-hvac-waterheating")`)
-- Place `ac_point` / `split_ac` on **external boundary walls only** (`purpose: "external_wall"`), avoiding direct throw onto bed pillows or open entry doors, and `>= 0.6 m` clear of `tube_light`.
-- Place `geyser_point` in `bathroom` wet/shower zones (`>= 0.6 m` clear of shower spray and on a separate wall segment from `exhaust_fan`). Never in WC-only `toilet` unless requested.
+- Place `ac_point` / `split_ac` on visually confirmed **external perimeter walls** via `wallTag` + `offsetRatio`, avoiding direct throw onto bed pillows or open entry doors, and `>= 0.6 m` clear of `tube_light`.
+- Place `geyser_point` in `bathroom` wet/shower zones via `wallTag` + `offsetRatio` (`>= 0.6 m` clear of shower spray and on a separate wall segment from `exhaust_fan`). Never in WC-only `toilet` unless requested.
 
 ### Layer 6 — Distribution Boards & Layout Sign-Off (`load_skill("board-sizing")`)
-- Call `layout_get_placed_components` and `layout_get_load_summary`, then size and place: `spn_db` → `htpn_db` → `vtpn_db` (only if 2+ HTPNs or heavy 3-Ph feeders) → commercial panels (if applicable) → `source`.
+- Call `layout_get_placed_components` and `layout_get_load_summary`, then size and place via `wallTag` + `offsetRatio` on a central dry corridor/foyer/shaft wall: `spn_db` → `htpn_db` → `vtpn_db` (only if 2+ HTPNs or heavy 3-Ph feeders) → commercial panels (if applicable) → `source`.
 - Run `layout_validate` and fix every error/warning (floating fittings, wet-room violations, sweep collisions, partition-wall ACs/exhausts) before proceeding.
 - Call `layout_capture_annotated_preview` (full plan, plus zoomed `roomId` crops for any complex merged hall or tight wet room). Audit the rendered image across 3 lenses:
   1. **Standards**: ACs/exhausts on external perimeter walls, bathroom switchboards outside, zero 5A boards in wet rooms, clear fan sweeps.
   2. **Architect**: visual symmetry, no tube light crowded within `< 0.6 m` of an AC, no switchboard over a door/window span.
-  3. **Occupant**: switchboards on the true latch side, bedroom light not glaring over pillows, AC not blowing onto bed/door, sockets aligned with furniture.
+  3. **Occupant**: switchboards on the true latch side (if a `doorTag` switchboard landed behind the drawn door swing arc, flip `inside_latch` ↔ `inside_hinge` or `outside_latch` ↔ `outside_hinge`, or reposition via `wallTag` + `offsetRatio`), bedroom light not glaring over pillows, AC not blowing onto bed/door, sockets aligned with furniture.
 - Fix any visual defects in **at most 1 consolidated pass** (`layout_update_components` / `layout_delete_component`) before calling `request_review`.
 
 **Milestone: report placed load counts per room and the complete board schedule (type, way count, what each feeds, including any PSB internal-bar sockets) via `request_review` before generating the SLD.**

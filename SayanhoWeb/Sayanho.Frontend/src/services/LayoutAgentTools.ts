@@ -1572,18 +1572,17 @@ export class LayoutAgentTools {
         const compLabel = (c: LayoutComponent) => c.properties?.name || LAYOUT_COMPONENT_DEFINITIONS[c.type]?.name || c.type;
 
         // 1. Wet-room safety checks (IS 732)
+        const wetRooms = plan.rooms.filter(r => r.type === 'bathroom' || r.type === 'toilet');
         for (const comp of plan.components) {
-            const compRoom = plan.rooms.find(r => r.id === comp.roomId);
-            if (!compRoom) continue;
-            const isWet = compRoom.type === 'bathroom' || compRoom.type === 'toilet';
-            if (!isWet) continue;
+            const insideWetRoom = wetRooms.find(r => isPointInRoom(comp.position, r));
+            if (!insideWetRoom) continue;
 
-            if (comp.type === 'point_switch_board' && isPointInRoom(comp.position, compRoom)) {
+            if (comp.type === 'point_switch_board') {
                 issues.push({
                     severity: 'error',
                     code: 'wet_room_switchboard_inside',
                     componentId: comp.id,
-                    message: `${compLabel(comp)} is inside wet room "${compRoom.name}". Move it OUTSIDE beside the door latch (doorSide: "outside_latch").`
+                    message: `${compLabel(comp)} is inside wet room "${insideWetRoom.name}". Move it OUTSIDE beside the door latch (doorSide: "outside_latch").`
                 });
             }
             if (comp.type === 'avg_5a_switch_board' || comp.type === 'power_socket_16a') {
@@ -1591,7 +1590,7 @@ export class LayoutAgentTools {
                     severity: 'error',
                     code: 'wet_room_socket_prohibited',
                     componentId: comp.id,
-                    message: `${compLabel(comp)} is prohibited inside wet room "${compRoom.name}" (IS 732). Remove it unless explicitly requested.`
+                    message: `${compLabel(comp)} is prohibited inside wet room "${insideWetRoom.name}" (IS 732). Remove it unless explicitly requested.`
                 });
             }
         }

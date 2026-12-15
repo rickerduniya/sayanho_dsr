@@ -46,7 +46,7 @@ Before placing any AC or Geyser, scan the floor plan image for:
 
 ### C. Deterministic Wall-Selection Priority for Split AC / `ac_point`
 Score external walls visually in strict order:
-1. **Hard Gate — External Boundary Wall ONLY (`purpose: "external_wall"`)**: Short copper line + gravity condensate drain + no chasing internal walls.
+1. **Hard Gate — External Boundary Wall ONLY**: Read the chosen outdoor-facing wall's `W#` pill from the Tagged Working Plan and place via `wallTag: "W#"` + `offsetRatio` (short copper line + gravity condensate drain + no chasing internal walls). Also use `wallTag` + `offsetRatio` for `geyser_point` (`>= 0.6 m` away from `exhaust_fan` and shower head).
    - *Interior Windowless Room Edge Case*: If a room genuinely has **zero** external walls, pick the partition wall closest to an exterior shaft/balcony/corridor and **flag explicitly** to the user that concealed copper + condensate drain piping is needed.
 2. **Throw-Axis Comfort (Bedrooms)**:
    - **Priority 1**: External wall **perpendicular to the bed** (airflow sweeps across the foot/middle of the bed without blasting sleepers' faces).

@@ -38,7 +38,7 @@ Choose the exact fixture matching the building type and ceiling condition:
 | `occupancy_sensor` / `daylight_sensor` / `lighting_timer` | 5 W | Ceiling / Wall | Commercial energy saving: `occupancy_sensor` in corridors/toilets/conference halls; `daylight_sensor` near office windows; `lighting_timer` for outdoor/porch lights. |
 
 ### Hard Mounting Rules (NEVER Violate)
-1. **Residential rooms without false ceilings**: ALL `tube_light` and `bulb` fixtures MUST be **wall-mounted (`purpose: "wall"`) — NEVER ceiling-mounted**. Ceiling is reserved for ceiling fans.
+1. **Residential rooms without false ceilings**: ALL `tube_light` and `bulb` fixtures MUST be **wall-mounted — NEVER ceiling-mounted**. Pick the highest-scoring `W#` wall from the Tagged Working Plan and place via `wallTag: "W#"` + `offsetRatio` (e.g., `0.5` for a centered single light, `0.3` and `0.7` for a balanced pair). Ceiling is reserved for ceiling fans.
 2. **Never pass manual `rotation`** for wall-mounted lights. Auto-seating aligns `tube_light` parallel and `bulb` perpendicular facing into the served room.
 3. **3D Elevation Rule on 2D Plans**: Wall-mounted lights (`tube_light`, `bulb`, `led_batten`) sit at **2.2–2.5 m (above the 2.1 m window/door lintel)**, so placing them over a window or door span on a 2D plan IS valid (especially kitchen lights above a counter window, bathroom bulbs above the door, or compact bedrooms). Solid unbroken walls are a mild preference only to avoid curtain-rod clashes.
 
