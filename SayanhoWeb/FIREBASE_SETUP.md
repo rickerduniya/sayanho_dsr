@@ -16,7 +16,8 @@ In **Build → Authentication → Sign-in method**:
 1. Enable **Google** (choose your support email).
 2. Enable **Email/Password** (enables email signup, sign-in, and **Forgot password** reset emails automatically).
 3. Go to **Authentication → Settings → Authorized domains** and add:
-   - `sayanhoweb.vercel.app`
+   - `sayanho-dsr.vercel.app`
+   - `sayanhoweb.vercel.app` *(if still used)*
    - `localhost`
    - Any preview/custom domain you deploy to.
 4. *(Optional)* Customize the reset email sender name/subject under **Authentication → Templates → Password reset**.
@@ -46,7 +47,7 @@ Redeploy on Vercel after adding the env vars (Vite bakes `VITE_*` values at buil
 3. In **Render → `sayanho-backend` → Environment**, add:
    - `FIREBASE_PROJECT_ID` = your Firebase project ID
    - `FIREBASE_CREDENTIALS_JSON` = the full service account JSON string (or a base64-encoded version of it)
-   - `ALLOWED_ORIGINS` = `https://sayanhoweb.vercel.app` *(optional if already covered by `appsettings.Production.json`)*
+   - `ALLOWED_ORIGINS` = `https://sayanho-dsr.vercel.app` *(optional — already listed in `appsettings.Production.json`)*
 4. Deploy/restart Render.
 
 ## 6. How Storage Fits Free Quotas (≤100 Users × 5 Projects)
