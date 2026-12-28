@@ -86,9 +86,9 @@ export class LayoutImageStore {
     }
 
     /**
-     * Retrieve an image blob by ID
+     * Retrieve an image blob along with its stored metadata by ID
      */
-    async getImage(id: string): Promise<Blob | null> {
+    async getImageRecord(id: string): Promise<(Record<string, any> & { id: string; blob: Blob }) | null> {
         await this.init();
 
         return new Promise((resolve, reject) => {
@@ -104,17 +104,25 @@ export class LayoutImageStore {
             request.onsuccess = () => {
                 const record = request.result;
                 if (record && record.blob) {
-                    resolve(record.blob);
+                    resolve(record);
                 } else {
                     resolve(null);
                 }
             };
 
             request.onerror = () => {
-                console.error('[LayoutImageStore] Failed to get image:', request.error);
+                console.error('[LayoutImageStore] Failed to get image record:', request.error);
                 reject(request.error);
             };
         });
+    }
+
+    /**
+     * Retrieve an image blob by ID
+     */
+    async getImage(id: string): Promise<Blob | null> {
+        const record = await this.getImageRecord(id);
+        return record ? record.blob : null;
     }
 
     /**

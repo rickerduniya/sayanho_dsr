@@ -50,7 +50,7 @@ builder.Services.AddControllers(options =>
 });
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-builder.Services.AddSingleton<AuthenticationService>();
+builder.Services.AddSingleton<FirebaseAuthService>();
 // Server-to-server relay for LLM providers browsers cannot call directly
 // (Z.ai: no CORS preflight answer on POST /chat/completions). Bound timeout + disable auto-redirects for SSRF safety.
 builder.Services.AddHttpClient("zai-proxy", client =>

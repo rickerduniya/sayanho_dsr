@@ -2,7 +2,8 @@ import React from 'react';
 import {
     MousePointer2, Hand, ZoomIn, ZoomOut, RotateCcw, Maximize,
     LayoutGrid, Zap, Eye, EyeOff, Type, Pencil, Square, DoorOpen,
-    Grid3X3, ArrowUpFromLine, Ruler, Layers, GitBranch, Sparkles, Bot
+    Grid3X3, ArrowUpFromLine, Ruler, Layers, GitBranch, Sparkles, Bot,
+    Pipette, Wand2, Upload, Trash2, Bug
 } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { useLayoutStore } from '../store/useLayoutStore';
@@ -23,6 +24,18 @@ interface MobileToolsSheetProps {
     onToggleLayersMenu?: () => void;
     onFitLayoutView?: () => void;
     onOpenAgent?: () => void;
+    onDetectRooms?: () => void;
+    onApplySmartStitch?: () => void;
+    onResetWallsToOriginal?: () => void;
+    onUploadPlan?: () => void;
+    onToggleMagicWires?: () => void;
+    showMagicWires?: boolean;
+    onToggleLayoutText?: () => void;
+    isLayoutTextMode?: boolean;
+    onShowApiDebug?: () => void;
+    hasApiDebugData?: boolean;
+    onDeleteSelected?: () => void;
+    selectedCount?: number;
     panMode: boolean;
     setPanMode: (pan: boolean) => void;
     isAddTextMode: boolean;
@@ -41,6 +54,18 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
     onToggleLayersMenu,
     onFitLayoutView,
     onOpenAgent,
+    onDetectRooms,
+    onApplySmartStitch,
+    onResetWallsToOriginal,
+    onUploadPlan,
+    onToggleMagicWires,
+    showMagicWires = true,
+    onToggleLayoutText,
+    isLayoutTextMode = false,
+    onShowApiDebug,
+    hasApiDebugData = false,
+    onDeleteSelected,
+    selectedCount = 0,
     panMode,
     setPanMode,
     isAddTextMode,
@@ -277,6 +302,31 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
                                 <GitBranch size={20} />
                                 <span>Wire Mode</span>
                             </button>
+                            <button
+                                type="button"
+                                onClick={() => { setActiveTool('pick'); onClose(); }}
+                                className={`flex flex-col items-center justify-center p-3.5 min-h-[56px] rounded-xl border text-xs font-medium gap-1.5 transition-all active:scale-95 ${activeLayoutTool === 'pick' ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'border-border/60 hover:bg-white/5'}`}
+                            >
+                                <Pipette size={20} />
+                                <span>Pick Thick.</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onToggleLayoutText?.(); onClose(); }}
+                                className={`flex flex-col items-center justify-center p-3.5 min-h-[56px] rounded-xl border text-xs font-medium gap-1.5 transition-all active:scale-95 ${isLayoutTextMode ? 'bg-blue-600 text-white border-blue-600 shadow-md' : 'border-border/60 hover:bg-white/5'}`}
+                            >
+                                <Type size={20} />
+                                <span>Add Text</span>
+                            </button>
+                            <button
+                                type="button"
+                                disabled={selectedCount === 0}
+                                onClick={() => { onDeleteSelected?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[56px] rounded-xl border border-red-500/30 text-red-500 hover:bg-red-500/10 text-xs font-medium gap-1.5 transition-all active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed"
+                            >
+                                <Trash2 size={20} />
+                                <span>Delete</span>
+                            </button>
                         </div>
                     </div>
 
@@ -305,6 +355,36 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
                     )}
 
                     <div>
+                        <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Scan & Wall Tools</div>
+                        <div className="grid grid-cols-3 gap-2.5">
+                            <button
+                                type="button"
+                                onClick={() => { onDetectRooms?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border border-border/60 hover:bg-white/5 text-xs font-medium gap-1 active:scale-95"
+                            >
+                                <Sparkles size={18} />
+                                <span>Detect Rooms</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onApplySmartStitch?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border border-border/60 hover:bg-white/5 text-xs font-medium gap-1 active:scale-95"
+                            >
+                                <Wand2 size={18} />
+                                <span>Smart Stitch</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onResetWallsToOriginal?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border border-border/60 hover:bg-white/5 text-xs font-medium gap-1 active:scale-95"
+                            >
+                                <RotateCcw size={18} />
+                                <span>Reset Scan</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
                         <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Utilities & View</div>
                         <div className="grid grid-cols-3 gap-2.5">
                             <button
@@ -330,6 +410,31 @@ export const MobileToolsSheet: React.FC<MobileToolsSheetProps> = ({
                             >
                                 <Maximize size={18} />
                                 <span>Fit View</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onToggleMagicWires?.(); onClose(); }}
+                                className={`flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border text-xs font-medium gap-1 active:scale-95 ${showMagicWires ? 'bg-emerald-600/20 text-emerald-500 border-emerald-500/40' : 'border-border/60 hover:bg-white/5'}`}
+                            >
+                                <Zap size={18} className={showMagicWires ? 'fill-current' : ''} />
+                                <span>Magic Wires</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => { onUploadPlan?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border border-border/60 hover:bg-white/5 text-xs font-medium gap-1 active:scale-95"
+                            >
+                                <Upload size={18} />
+                                <span>Upload Plan</span>
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!hasApiDebugData}
+                                onClick={() => { onShowApiDebug?.(); onClose(); }}
+                                className="flex flex-col items-center justify-center p-3.5 min-h-[54px] rounded-xl border border-border/60 hover:bg-white/5 text-xs font-medium gap-1 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed"
+                            >
+                                <Bug size={18} />
+                                <span>Debug JSON</span>
                             </button>
                         </div>
                     </div>

@@ -1,17 +1,16 @@
 ﻿// Layout Designer - Main layout design view wrapper with sync functionality
-// Combines LayoutCanvas, LayoutSidebar, LayoutToolbar into a complete view
+// Combines LayoutCanvas, LayoutSidebar, LayoutInspector into a complete view
 
 import React, { useRef, useState, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { LayoutCanvas, LayoutCanvasRef } from './LayoutCanvas';
 import { LayoutSidebar } from './LayoutSidebar';
-import { LayoutToolbar } from './LayoutToolbar.tsx';
 import { LayoutInspector } from './LayoutInspector';
 import { UploadPlanDialog } from './UploadPlanDialog';
 import { ScaleCalibrationDialog } from './ScaleCalibrationDialog';
 import { useLayoutStore } from '../store/useLayoutStore';
 import { useStore } from '../store/useStore';
 import { useTheme } from '../context/ThemeContext';
-import { Plus, RefreshCw, CheckCircle, AlertCircle, Layers, X } from 'lucide-react';
+import { Plus, RefreshCw, CheckCircle, AlertCircle, Layers, X, Bug, Copy, Check } from 'lucide-react';
 import { syncEngine, calculateFloorPlanLoad } from '../utils/SyncEngine';
 import { agentController } from '../agent/AgentController';
 import { DRAWING_TOOL_INSTRUCTIONS } from '../utils/LayoutDrawingTools';
@@ -25,6 +24,8 @@ interface LayoutDesignerProps {
     showAgent?: boolean;
     onToggleAgent?: () => void;
     isMobile?: boolean;
+    onMagicWiresChange?: (enabled: boolean) => void;
+    onAddTextModeChange?: (enabled: boolean) => void;
 }
 
 export interface LayoutDesignerRef {
@@ -36,6 +37,10 @@ export interface LayoutDesignerRef {
     calibrateScale: () => void;
     toggleInspector: () => void;
     showInspector: boolean;
+    detectRooms: () => Promise<void>;
+    toggleMagicWires: () => void;
+    toggleAddText: () => void;
+    showApiDebug: (mode?: 'modal' | 'copy') => void;
 }
 
 /**
@@ -57,7 +62,7 @@ const TOOL_SHORTCUTS: Record<string, DrawingTool> = {
     c: 'connection'
 };
 
-export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>(({ showLeftPanel, showChat, onToggleChat, showAgent, onToggleAgent, isMobile = false }, ref) => {
+export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>(({ showLeftPanel, showChat, onToggleChat, showAgent, onToggleAgent, isMobile = false, onMagicWiresChange, onAddTextModeChange }, ref) => {
     const { colors, theme } = useTheme();
     const canvasRef = useRef<LayoutCanvasRef>(null);
 
@@ -75,6 +80,8 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
         selectedElementIds,
         undo,
         redo,
+        takeSnapshot,
+        apiDebugData,
         setActiveTool,
         drawingState,
         updateFloorPlan,
@@ -94,6 +101,40 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
     const [showMagicWires, setShowMagicWires] = useState(true);
     const [measuredPixels, setMeasuredPixels] = useState<number | undefined>(undefined);
     const [isAddTextMode, setIsAddTextMode] = useState(false);
+    const [showDebug, setShowDebug] = useState(false);
+    const [debugCopied, setDebugCopied] = useState(false);
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const notifyLayout = useCallback((status: 'success' | 'error', message: string, durationMs = 3500) => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        setSyncStatus(status);
+        setSyncMessage(message);
+        toastTimerRef.current = setTimeout(() => {
+            setSyncStatus('idle');
+            toastTimerRef.current = null;
+        }, durationMs);
+    }, []);
+
+    React.useEffect(() => () => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    }, []);
+
+    React.useEffect(() => {
+        onMagicWiresChange?.(showMagicWires);
+    }, [showMagicWires, onMagicWiresChange]);
+
+    React.useEffect(() => {
+        onAddTextModeChange?.(isAddTextMode);
+    }, [isAddTextMode, onAddTextModeChange]);
+
+    React.useEffect(() => {
+        if (!showDebug) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') setShowDebug(false);
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+    }, [showDebug]);
 
     /** Live cursor position for the status bar, pushed up from the canvas. */
     const [cursorWorld, setCursorWorld] = useState<Point | null>(null);
@@ -239,6 +280,71 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
     // Calculate load summary for current plan
     const loadSummary = currentPlan ? calculateFloorPlanLoad(currentPlan) : null;
 
+    const handleDetectRooms = useCallback(async () => {
+        const plan = useLayoutStore.getState().getCurrentFloorPlan();
+        if (!plan) {
+            notifyLayout('error', 'No floor plan is open.');
+            return;
+        }
+        if (plan.walls.length < 3) {
+            notifyLayout('error', 'Draw or detect walls first — rooms are found from enclosed wall loops.');
+            return;
+        }
+
+        try {
+            takeSnapshot();
+            const { FloorplanApiService } = await import('../services/FloorplanApiService');
+            const ocrItems = plan.ocr?.items || [];
+            const rooms = FloorplanApiService.detectRoomsFromPlan({
+                width: plan.width,
+                height: plan.height,
+                walls: plan.walls,
+                doors: plan.doors,
+                windows: plan.windows
+            }, ocrItems);
+
+            updateFloorPlan(plan.id, { rooms });
+
+            if (rooms.length === 0) {
+                notifyLayout('error', 'No enclosed rooms found. Check for gaps in the walls, then try Apply Smart Stitch.');
+            } else {
+                notifyLayout('success', `Detected ${rooms.length} room${rooms.length === 1 ? '' : 's'}.`);
+            }
+        } catch (e) {
+            console.error('[Detect Rooms] failed', e);
+            notifyLayout('error', 'Room detection failed. See console for details.');
+        }
+    }, [notifyLayout, takeSnapshot, updateFloorPlan]);
+
+    const handleCopyDebug = useCallback(() => {
+        const data = useLayoutStore.getState().apiDebugData;
+        if (!data) {
+            notifyLayout('error', 'No API debug data available — upload and scan a floor plan first.');
+            return;
+        }
+        const text = JSON.stringify(data, null, 2);
+        navigator.clipboard.writeText(text).then(() => {
+            setDebugCopied(true);
+            notifyLayout('success', 'Copied API Debug JSON to clipboard.');
+            setTimeout(() => setDebugCopied(false), 2000);
+        }).catch(() => {
+            notifyLayout('error', 'Failed to copy API debug JSON.');
+        });
+    }, [notifyLayout]);
+
+    const handleShowApiDebug = useCallback((mode: 'modal' | 'copy' = 'modal') => {
+        const data = useLayoutStore.getState().apiDebugData;
+        if (!data) {
+            notifyLayout('error', 'No API debug data available — upload and scan a floor plan first.');
+            return;
+        }
+        if (mode === 'copy') {
+            handleCopyDebug();
+            return;
+        }
+        setShowDebug(true);
+    }, [handleCopyDebug, notifyLayout]);
+
     useImperativeHandle(ref, () => ({
         saveImage: () => canvasRef.current?.saveImage(),
         zoomIn: () => canvasRef.current?.zoomIn(),
@@ -250,8 +356,12 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
             setMeasuredPixels(undefined);
         },
         toggleInspector: () => setShowInspector(prev => !prev),
-        showInspector
-    }), [showInspector, setActiveTool]);
+        showInspector,
+        detectRooms: handleDetectRooms,
+        toggleMagicWires: () => setShowMagicWires(prev => !prev),
+        toggleAddText: () => setIsAddTextMode(prev => !prev),
+        showApiDebug: handleShowApiDebug
+    }), [showInspector, setActiveTool, handleDetectRooms, handleShowApiDebug]);
 
     React.useEffect(() => {
         registerCanvasSnapshotCallback(async () => canvasRef.current?.captureSnapshot() || '');
@@ -829,6 +939,77 @@ export const LayoutDesigner = forwardRef<LayoutDesignerRef, LayoutDesignerProps>
                 onClose={() => setShowScaleCalibration(false)}
                 initialPixelDistance={measuredPixels}
             />
+
+            {showDebug && apiDebugData && (
+                <div
+                    data-modal-open="true"
+                    onMouseDown={(e) => {
+                        if (e.target === e.currentTarget) setShowDebug(false);
+                    }}
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+                >
+                    <div
+                        className="border rounded-lg shadow-2xl w-full max-w-4xl h-[80vh] flex flex-col overflow-hidden"
+                        style={{
+                            backgroundColor: colors.panelBackground,
+                            borderColor: colors.border,
+                            color: colors.text
+                        }}
+                    >
+                        <div
+                            className="flex items-center justify-between p-4 border-b"
+                            style={{ borderColor: colors.border }}
+                        >
+                            <h3 className="font-medium flex items-center gap-2">
+                                <Bug size={18} className="text-blue-500" />
+                                Smart Detection Debug Data
+                                <span className="text-xs opacity-60 font-normal">
+                                    ({new Date(apiDebugData.timestamp).toLocaleTimeString()})
+                                </span>
+                            </h3>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    onClick={handleCopyDebug}
+                                    className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors ${
+                                        debugCopied
+                                            ? 'bg-green-500/20 text-green-500'
+                                            : 'bg-black/5 dark:bg-white/10 hover:bg-black/10 dark:hover:bg-white/20'
+                                    }`}
+                                >
+                                    {debugCopied ? <Check size={14} /> : <Copy size={14} />}
+                                    {debugCopied ? 'Copied!' : 'Copy JSON'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowDebug(false)}
+                                    className="p-1.5 hover:bg-black/10 dark:hover:bg-white/10 rounded transition-colors"
+                                    aria-label="Close API debug modal"
+                                >
+                                    <X size={20} />
+                                </button>
+                            </div>
+                        </div>
+
+                        <div className="flex-1 overflow-auto p-4 bg-[#111] text-xs font-mono">
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 h-full">
+                                <div className="flex flex-col gap-2 min-h-0">
+                                    <h4 className="text-blue-400 font-bold uppercase tracking-wider text-[10px]">Request Config</h4>
+                                    <pre className="bg-[#0a0a0a] p-3 rounded border border-white/10 overflow-auto flex-1 text-green-300">
+                                        {JSON.stringify(apiDebugData.request, null, 2)}
+                                    </pre>
+                                </div>
+                                <div className="flex flex-col gap-2 min-h-0">
+                                    <h4 className="text-purple-400 font-bold uppercase tracking-wider text-[10px]">Raw Response</h4>
+                                    <pre className="bg-[#0a0a0a] p-3 rounded border border-white/10 overflow-auto flex-1 text-yellow-300">
+                                        {JSON.stringify(apiDebugData.response, null, 2)}
+                                    </pre>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
         </>
     );
 });

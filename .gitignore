@@ -62,6 +62,11 @@ network_logs_*.json
 .env.production.local
 local.settings.json
 
+# Firebase Admin credentials (never commit private keys)
+*-firebase-adminsdk-*.json
+*service-account*.json
+serviceAccountKey.json
+
 # Temp / backup
 *.tmp
 *.temp

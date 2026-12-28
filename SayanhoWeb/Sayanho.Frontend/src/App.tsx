@@ -38,6 +38,16 @@ import { updateItemVisuals } from './utils/SvgUpdater';
 import { applyAutoArrange } from './utils/AutoArrange';
 import { ApplicationSettings } from './utils/ApplicationSettings';
 import { exportProjectToFile, importProjectFromFile } from './utils/LocalProjectService';
+import {
+    CloudProjectSummary,
+    CloudSlotId,
+    MAX_CLOUD_PROJECTS,
+    deleteCloudProject,
+    getSlotLabel,
+    listCloudProjects,
+    loadCloudProject,
+    saveCloudProject,
+} from './services/CloudProjectService';
 import { Toast } from './components/Toast';
 import { ServerStatusBanner } from './components/ServerStatusBanner';
 import { DetectionStatusBanner } from './components/DetectionStatusBanner';
@@ -46,7 +56,8 @@ import {
     ChevronDown, LogOut, User, Undo, Redo, MessageSquare, Bot, Sun, Moon,
     MousePointer2, Hand, ZoomIn, ZoomOut, RotateCcw, Maximize, LayoutGrid,
     Zap, Eye, EyeOff, Type, PanelLeftClose, PanelLeftOpen, PanelRight,
-    Pencil, Square, DoorOpen, Grid3X3, ArrowUpFromLine, Sparkles, Ruler, Layers, GitBranch, Check
+    Pencil, Square, DoorOpen, Grid3X3, ArrowUpFromLine, Sparkles, Ruler, Layers, GitBranch, Check,
+    Pipette, Wand2, Upload, Trash2, Bug
 } from 'lucide-react';
 import LandingPage from './components/LandingPage';
 import AuthPage from './components/AuthPage';
@@ -97,7 +108,13 @@ function DesignerApp() {
         visibleLayers,
         toggleLayerVisibility,
         showFireAlarmCoverage,
-        setShowFireAlarmCoverage
+        setShowFireAlarmCoverage,
+        selectedElementIds,
+        deleteSelected,
+        resetWallsToOriginal,
+        applySmartStitch,
+        apiDebugData,
+        getCurrentFloorPlan
     } = useLayoutStore(useShallow(s => ({
         activeView: s.activeView,
         drawingState: s.drawingState,
@@ -109,7 +126,13 @@ function DesignerApp() {
         visibleLayers: s.visibleLayers,
         toggleLayerVisibility: s.toggleLayerVisibility,
         showFireAlarmCoverage: s.showFireAlarmCoverage,
-        setShowFireAlarmCoverage: s.setShowFireAlarmCoverage
+        setShowFireAlarmCoverage: s.setShowFireAlarmCoverage,
+        selectedElementIds: s.selectedElementIds,
+        deleteSelected: s.deleteSelected,
+        resetWallsToOriginal: s.resetWallsToOriginal,
+        applySmartStitch: s.applySmartStitch,
+        apiDebugData: s.apiDebugData,
+        getCurrentFloorPlan: s.getCurrentFloorPlan
     })));
     const activeTool = drawingState.activeTool;
 
@@ -121,6 +144,8 @@ function DesignerApp() {
     const [scale, setScale] = useState(1);
     const [panMode, setPanMode] = useState(false);
     const [isAddTextMode, setIsAddTextMode] = useState(false);
+    const [layoutMagicWires, setLayoutMagicWires] = useState(true);
+    const [layoutAddTextMode, setLayoutAddTextMode] = useState(false);
     const [showSettings, setShowSettings] = useState(false);
     const [showAccountMenu, setShowAccountMenu] = useState(false);
     const [showLayersMenu, setShowLayersMenu] = useState(false);
@@ -188,9 +213,16 @@ function DesignerApp() {
     // Dialog State
     const [showOpen, setShowOpen] = useState(false);
     const [showSaveDialog, setShowSaveDialog] = useState(false);
-    const [currentProjectId, setCurrentProjectId] = useState<string | null>(null);
-    const [diagrams, setDiagrams] = useState<{ id: string; name: string }[]>([]);
+    const [isSavingCloud, setIsSavingCloud] = useState(false);
+    const [currentProjectId, setCurrentProjectId] = useState<CloudSlotId | null>(null);
+    const [diagrams, setDiagrams] = useState<CloudProjectSummary[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
+
+    // Clear cloud project state when the signed-in user changes or signs out.
+    useEffect(() => {
+        setCurrentProjectId(null);
+        setDiagrams([]);
+    }, [user?.id]);
 
     // Toast State
     const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -298,175 +330,160 @@ function DesignerApp() {
         }
     }, [activeView, sheets]);
 
-    // Quick Save: If we know the project ID, overwrite it. If not, open dialog.
+    const getCurrentLayoutPayload = () => {
+        const layoutState = useLayoutStore.getState();
+        return {
+            floorPlans: layoutState.floorPlans,
+            activeFloorPlanId: layoutState.activeFloorPlanId,
+            stagingComponents: layoutState.stagingComponents,
+            placedStagingComponentIds: Array.from(layoutState.placedStagingComponentIds),
+        };
+    };
+
+    const refreshCloudProjects = async (uid: string): Promise<CloudProjectSummary[]> => {
+        const list = await listCloudProjects(uid);
+        setDiagrams(list);
+        return list;
+    };
+
+    // Quick Save: If we know the active cloud slot, overwrite it. Otherwise open Save to Cloud dialog.
     const handleSave = async () => {
-        if (sheets.length === 0) return;
+        if (sheets.length === 0 || !user) return;
 
         if (currentProjectId) {
-            // Overwrite existing project
+            setIsSavingCloud(true);
             try {
                 const currentName = diagrams.find(d => d.id === currentProjectId)?.name || sheets[0]?.name || 'Untitled Project';
-                await api.saveDiagram(sheets, currentName, currentProjectId);
+                const result = await saveCloudProject({
+                    uid: user.id,
+                    slotId: currentProjectId,
+                    projectName: currentName,
+                    sheets,
+                    layout: getCurrentLayoutPayload(),
+                });
 
-                setToastMessage(`Project "${currentName}" saved successfully!`);
-                setToastType('success');
+                const suffix = result.skippedMissingImages > 0
+                    ? ` (${result.skippedMissingImages} floor plan image(s) missing locally)`
+                    : '';
+                setToastMessage(`Saved "${currentName}" to ${getSlotLabel(result.slotId)}${suffix}`);
+                setToastType(result.skippedMissingImages > 0 ? 'info' : 'success');
+                setToastDuration(3500);
 
-                // Refresh list and ensure name consistency (optional, but good practice)
-                const list = await api.getDiagrams();
-                setDiagrams(list || []);
+                await refreshCloudProjects(user.id);
             } catch (error) {
                 console.error('Save failed:', error);
-                setToastMessage('Save failed. Check console for details.');
+                setToastMessage(error instanceof Error ? error.message : 'Save failed. Check console for details.');
                 setToastType('error');
+                setToastDuration(4500);
+            } finally {
+                setIsSavingCloud(false);
             }
         } else {
-            // Treat as "Save As" (new project)
             handleSaveAs();
         }
     };
 
-    // Save As: Always open dialog to pick a name. Use null ID to force creation.
+    // Save As: Refresh the user's 5 cloud slots and open the Save to Cloud dialog.
     const handleSaveAs = async () => {
-        if (sheets.length === 0) return;
+        if (sheets.length === 0 || !user) return;
         try {
-            const list = await api.getDiagrams();
-            setDiagrams(list || []);
+            await refreshCloudProjects(user.id);
             setShowSaveDialog(true);
         } catch (error) {
-            console.error('Failed to fetch diagrams:', error);
-            setDiagrams([]);
-            setShowSaveDialog(true);
+            console.error('Failed to fetch cloud projects:', error);
+            setToastMessage(error instanceof Error ? error.message : 'Failed to load cloud project list.');
+            setToastType('error');
+            setToastDuration(4000);
         }
     };
 
-    // Callback from Dialog
-    const handleConfirmSave = async (projectName: string) => {
-        if (sheets.length === 0) return;
+    // Callback from SaveProjectDialog
+    const handleConfirmSave = async (projectName: string, targetSlotId: CloudSlotId | null) => {
+        if (sheets.length === 0 || !user) return;
+        setIsSavingCloud(true);
         try {
-            // NOTE: "Save As" logic implies creating a NEW project or overwriting a DIFFERENT one selected by name.
-            // Since SaveProjectDialog currently enforces unique names (or effectively selects existing via name match),
-            // we check if the name matches an existing project to get its ID, or pass null for a new one.
-            // If the user picked a name that exists, we overwrite THAT project.
-            // If the user picked a new name, we create a NEW project.
-
-            const existing = diagrams.find(d => d.name.toLowerCase() === projectName.toLowerCase());
-            const targetProjectId = existing ? existing.id : null;
-
-            // API Call
-            await api.saveDiagram(sheets, projectName, targetProjectId);
+            const result = await saveCloudProject({
+                uid: user.id,
+                slotId: targetSlotId,
+                projectName,
+                sheets,
+                layout: getCurrentLayoutPayload(),
+            });
 
             setShowSaveDialog(false);
-            setToastMessage(`Project "${projectName}" saved successfully!`);
-            setToastType('success');
+            setCurrentProjectId(result.slotId);
 
-            // Refresh list
-            const list = await api.getDiagrams();
-            setDiagrams(list || []);
+            const suffix = result.skippedMissingImages > 0
+                ? ` (${result.skippedMissingImages} floor plan image(s) missing locally)`
+                : '';
+            setToastMessage(`Saved "${projectName}" to ${getSlotLabel(result.slotId)}${suffix}`);
+            setToastType(result.skippedMissingImages > 0 ? 'info' : 'success');
+            setToastDuration(3500);
 
-            // IMPORTANT: If we just saved successfully, this should become the "Current Project"
-            // We need to find the ID of the project we just saved.
-            if (targetProjectId) {
-                setCurrentProjectId(targetProjectId);
-            } else {
-                // We created a new project. The API doesn't return the ID directly in all cases,
-                // but we can find it by name in the refreshed list.
-                const newList = list || [];
-                const newProj = newList.find((d: { id: string; name: string }) => d.name.toLowerCase() === projectName.toLowerCase());
-                if (newProj) {
-                    setCurrentProjectId(newProj.id);
-                }
-            }
-
+            await refreshCloudProjects(user.id);
         } catch (error) {
             console.error('Save failed:', error);
-            setToastMessage('Save failed. Check console for details.');
+            setToastMessage(error instanceof Error ? error.message : 'Save failed. Check console for details.');
             setToastType('error');
+            setToastDuration(4500);
+        } finally {
+            setIsSavingCloud(false);
         }
     };
 
     const handleOpen = async () => {
+        if (!user) return;
         try {
-            const list = await api.getDiagrams();
-            setDiagrams(list || []);
-            setSearchQuery(''); // Reset search when opening
+            await refreshCloudProjects(user.id);
+            setSearchQuery('');
             setShowOpen(true);
-        } catch (e) {
-            console.error('Failed to list diagrams', e);
+        } catch (error) {
+            console.error('Failed to list cloud projects', error);
+            setToastMessage(error instanceof Error ? error.message : 'Failed to load cloud projects.');
+            setToastType('error');
+            setToastDuration(4000);
         }
     };
 
-    const loadDiagram = async (id: string) => {
+    const loadDiagram = async (id: CloudSlotId) => {
+        if (!user) return;
         try {
-            const loadedSheets = await api.getDiagram(id);
+            const loaded = await loadCloudProject(user.id, id);
 
-            // Restore SVG content for all items
-            const restoredSheets = await Promise.all(loadedSheets.map(async (sheet) => {
-                const restoredItems = await Promise.all(sheet.canvasItems.map(async (item) => {
-                    if (item.name === 'Portal' && !item.svgContent) {
-                        // Regenerate Portal SVG based on properties
-                        const meta = (item.properties?.[0] || {}) as Record<string, string>;
-                        const dir = (meta['Direction'] || meta['direction'] || 'out').toLowerCase();
+            // 1. Restore SLD sheets
+            setSheets(loaded.sheets);
 
-                        const w = item.size?.width || 60;
-                        const h = item.size?.height || 40;
+            // 2. Restore Layout Designer state
+            useLayoutStore.getState().loadProject(
+                loaded.layout.floorPlans || [],
+                loaded.layout.activeFloorPlanId || null,
+                loaded.layout.stagingComponents || [],
+                loaded.layout.placedStagingComponentIds || []
+            );
 
-                        const arrow = dir === 'in'
-                            ? `<path d="M ${w / 2} ${h * 0.7} L ${w / 2} ${h * 0.3} M ${w / 2} ${h * 0.3} L ${(w / 2) - 6} ${h * 0.3 + 6} M ${w / 2} ${h * 0.3} L ${(w / 2) + 6} ${h * 0.3 + 6}" stroke="#111" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
-                            : `<path d="M ${w / 2} ${h * 0.3} L ${w / 2} ${h * 0.7} M ${w / 2} ${h * 0.7} L ${(w / 2) - 6} ${h * 0.7 - 6} M ${w / 2} ${h * 0.7} L ${(w / 2) + 6} ${h * 0.7 - 6}" stroke="#111" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-
-                        const svg = `<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
-  <rect x="2" y="2" width="${w - 4}" height="${h - 4}" rx="6" ry="6" fill="#fff" stroke="#111" stroke-width="2"/>
-  ${arrow}
-</svg>`;
-                        return { ...item, svgContent: svg };
-                    }
-
-                    // If svgContent is missing but iconPath exists, fetch the SVG
-                    if (!item.svgContent && item.iconPath) {
-                        try {
-                            const iconName = item.iconPath.split('/').pop();
-                            if (iconName) {
-                                const url = encodeURI(api.getIconUrl(iconName));
-                                const response = await fetch(url);
-                                if (response.ok) {
-                                    let svg = await response.text();
-
-                                    // Apply visual updates if properties exist
-                                    if (item.properties && item.properties[0]) {
-                                        const { updateItemVisuals } = await import('./utils/SvgUpdater');
-                                        const updatedSvg = updateItemVisuals({ ...item, svgContent: svg });
-                                        if (updatedSvg) svg = updatedSvg;
-                                    }
-
-                                    return { ...item, svgContent: svg };
-                                }
-                            }
-                        } catch (error) {
-                            console.error('[loadDiagram] Failed to fetch SVG for', item.name, error);
-                        }
-                    }
-                    return item;
-                }));
-
-                return {
-                    ...sheet,
-                    canvasItems: restoredItems
-                };
-            }));
-
-            setSheets(restoredSheets);
-            setCurrentProjectId(id); // Set current project ID
+            setCurrentProjectId(loaded.id);
             setShowOpen(false);
 
-            // Trigger network analysis to regenerate currentValues
-            // (currentValues are stripped from saved data to reduce payload size)
+            if (loaded.missingImages > 0) {
+                setToastMessage(`Loaded "${loaded.name}" (${loaded.missingImages} floor plan image(s) could not be restored).`);
+                setToastType('info');
+                setToastDuration(4000);
+            } else {
+                setToastMessage(`Loaded "${loaded.name}" from ${getSlotLabel(loaded.id)}.`);
+                setToastType('success');
+                setToastDuration(3000);
+            }
+
+            // Trigger network analysis to regenerate computed currentValues
             setTimeout(() => {
                 console.log('[loadDiagram] Regenerating network analysis...');
                 calculateNetwork();
-            }, 500); // Small delay to ensure sheets are loaded
-        } catch (e) {
-            console.error('Failed to load diagram', e);
+            }, 500);
+        } catch (error) {
+            console.error('Failed to load cloud project', error);
+            setToastMessage(error instanceof Error ? error.message : 'Failed to load cloud project.');
+            setToastType('error');
+            setToastDuration(4000);
         }
     };
 
@@ -742,6 +759,36 @@ function DesignerApp() {
         }
     };
 
+    const handleResetWallsToOriginal = () => {
+        const plan = getCurrentFloorPlan();
+        if (!plan?.originalWalls?.length) {
+            setToastMessage('No original scan to restore — this plan was drawn by hand.');
+            setToastType('error');
+            setToastDuration(3000);
+            return;
+        }
+        resetWallsToOriginal();
+        setToastMessage(`Restored ${plan.originalWalls.length} detected walls.`);
+        setToastType('success');
+        setToastDuration(3000);
+    };
+
+    const handleApplySmartStitch = () => {
+        const plan = getCurrentFloorPlan();
+        if (!plan || plan.walls.length === 0) {
+            setToastMessage('Nothing to stitch — draw or detect walls first.');
+            setToastType('error');
+            setToastDuration(3000);
+            return;
+        }
+        const before = plan.walls.length;
+        applySmartStitch();
+        const after = useLayoutStore.getState().getCurrentFloorPlan()?.walls.length ?? before;
+        setToastMessage(`Smart stitch: ${before} walls → ${after}.`);
+        setToastType('success');
+        setToastDuration(3000);
+    };
+
     return (
         <div className="flex flex-col h-screen overflow-hidden select-none bg-background text-foreground relative">
             <MobileDetector />
@@ -756,6 +803,8 @@ function DesignerApp() {
                     showAgent={showAgentPanel}
                     onToggleAgent={() => setShowAgentPanel(prev => !prev)}
                     isMobile={isMobile}
+                    onMagicWiresChange={setLayoutMagicWires}
+                    onAddTextModeChange={setLayoutAddTextMode}
                 />
             ) : (
                 <div className="absolute inset-0 z-0">
@@ -826,7 +875,7 @@ function DesignerApp() {
                         <ViewModeToggle />
                     </div>
                 ) : (
-                    <div className="flex items-center gap-1.5 mx-auto">
+                    <div className="flex items-center gap-1.5 mx-auto min-w-0 overflow-x-auto max-w-full px-1">
                         {activeView === 'sld' ? (
                             // ================= SLD TOOLS =================
                             <div className="flex items-center gap-1 shrink-0">
@@ -1038,6 +1087,15 @@ function DesignerApp() {
                                 >
                                     <ArrowUpFromLine size={13} />
                                 </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setActiveTool('pick')}
+                                    title="Pick Wall Thickness (P)"
+                                    aria-label="Pick Wall Thickness"
+                                    className={`p-1 rounded-md transition-all ${activeTool === 'pick' ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-black/5 dark:hover:bg-white/10 opacity-70'}`}
+                                >
+                                    <Pipette size={13} />
+                                </button>
                             </div>
 
                             {/* Wall Thickness sub-control when wall active */}
@@ -1095,6 +1153,88 @@ function DesignerApp() {
                                 >
                                     <GitBranch size={13} />
                                 </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => layoutRef.current?.toggleMagicWires()}
+                                    title={layoutMagicWires ? 'Hide Magic Wiring' : 'Show Magic Wiring'}
+                                    aria-label={layoutMagicWires ? 'Hide Magic Wiring' : 'Show Magic Wiring'}
+                                    className={`p-1 rounded-lg border transition-all ${layoutMagicWires ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm' : 'border-border/50 hover:bg-black/5 dark:hover:bg-white/10'}`}
+                                >
+                                    <Zap size={13} className={layoutMagicWires ? 'fill-current' : ''} />
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => layoutRef.current?.toggleAddText()}
+                                    title="Add Text Box (T)"
+                                    aria-label="Add Text Box"
+                                    className={`p-1 rounded-lg border transition-all ${layoutAddTextMode ? 'bg-blue-600 text-white border-blue-600 shadow-sm' : 'border-border/50 hover:bg-black/5 dark:hover:bg-white/10'}`}
+                                >
+                                    <Type size={13} />
+                                </button>
+
+                                <div className="h-3.5 w-px bg-border/60 mx-0.5" />
+
+                                {/* Plan & Wall Repair Actions */}
+                                <button
+                                    type="button"
+                                    onClick={deleteSelected}
+                                    disabled={selectedElementIds.length === 0}
+                                    title="Delete Selected (Del)"
+                                    aria-label="Delete Selected"
+                                    className="p-1 rounded-lg border border-border/50 text-red-500 hover:bg-red-500/15 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                >
+                                    <Trash2 size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => layoutRef.current?.openUploadDialog()}
+                                    title="Upload Floor Plan"
+                                    aria-label="Upload Floor Plan"
+                                    className="p-1 rounded-lg border border-border/50 hover:bg-black/5 dark:hover:bg-white/10 transition-all"
+                                >
+                                    <Upload size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => layoutRef.current?.detectRooms()}
+                                    title="Detect Rooms"
+                                    aria-label="Detect Rooms"
+                                    className="p-1 rounded-lg border border-border/50 hover:bg-black/5 dark:hover:bg-white/10 transition-all"
+                                >
+                                    <Sparkles size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleApplySmartStitch}
+                                    title="Apply Smart Stitch (Align & Merge Walls)"
+                                    aria-label="Apply Smart Stitch"
+                                    className="p-1 rounded-lg border border-border/50 hover:bg-black/5 dark:hover:bg-white/10 transition-all"
+                                >
+                                    <Wand2 size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleResetWallsToOriginal}
+                                    title="Reset Walls to Original Scan"
+                                    aria-label="Reset Walls to Original Scan"
+                                    className="p-1 rounded-lg border border-border/50 hover:bg-black/5 dark:hover:bg-white/10 transition-all"
+                                >
+                                    <RotateCcw size={13} />
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={(e) => layoutRef.current?.showApiDebug(e.shiftKey ? 'modal' : 'copy')}
+                                    disabled={!apiDebugData}
+                                    title={apiDebugData ? 'Copy API Debug JSON (Shift+Click to View)' : 'No API Debug Data'}
+                                    aria-label="API Debug Data"
+                                    className="p-1 rounded-lg border border-border/50 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+                                >
+                                    <Bug size={13} />
+                                </button>
+
+                                <div className="h-3.5 w-px bg-border/60 mx-0.5" />
 
                                 {/* Layout Zoom Controls */}
                                 <div className="flex items-center gap-0.5 bg-black/5 dark:bg-white/5 rounded-lg p-0.5 border border-border/50">
@@ -1369,6 +1509,18 @@ function DesignerApp() {
                             onToggleLayersMenu={handleToggleLayersMenu}
                             onFitLayoutView={() => layoutRef.current?.fitView()}
                             onOpenAgent={() => setShowAgentPanel(true)}
+                            onDetectRooms={() => layoutRef.current?.detectRooms()}
+                            onApplySmartStitch={handleApplySmartStitch}
+                            onResetWallsToOriginal={handleResetWallsToOriginal}
+                            onUploadPlan={() => layoutRef.current?.openUploadDialog()}
+                            onToggleMagicWires={() => layoutRef.current?.toggleMagicWires()}
+                            showMagicWires={layoutMagicWires}
+                            onToggleLayoutText={() => layoutRef.current?.toggleAddText()}
+                            isLayoutTextMode={layoutAddTextMode}
+                            onShowApiDebug={() => layoutRef.current?.showApiDebug('modal')}
+                            hasApiDebugData={Boolean(apiDebugData)}
+                            onDeleteSelected={deleteSelected}
+                            selectedCount={selectedElementIds.length}
                             panMode={panMode}
                             setPanMode={setPanMode}
                             isAddTextMode={isAddTextMode}
@@ -1449,8 +1601,10 @@ function DesignerApp() {
                 isOpen={showSaveDialog}
                 onClose={() => setShowSaveDialog(false)}
                 onSave={handleConfirmSave}
-                existingNames={diagrams.map(d => d.name)}
+                onSaveLocal={handleSaveLocal}
+                projects={diagrams}
                 currentName={sheets[0]?.name || 'Untitled Project'}
+                isSaving={isSavingCloud}
             />
 
             {/* Network Monitor */}
@@ -1462,12 +1616,23 @@ function DesignerApp() {
             {showOpen && (
                 <div className="absolute inset-0 bg-black/30 flex items-start justify-center pt-24 z-50" onClick={() => setShowOpen(false)}>
                     <div
-                        className="rounded-lg shadow-lg border w-[420px]"
+                        className="rounded-lg shadow-lg border w-[440px] max-w-[92vw]"
                         style={{ backgroundColor: colors.panelBackground, borderColor: colors.border }}
                         onClick={(e) => e.stopPropagation()}
                     >
                         <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: colors.border }}>
-                            <div className="font-semibold" style={{ color: colors.text }}>Open Diagram</div>
+                            <div className="flex items-center gap-2">
+                                <div className="font-semibold" style={{ color: colors.text }}>Open Cloud Project</div>
+                                <span
+                                    className="text-xs px-2 py-0.5 rounded-full font-medium"
+                                    style={{
+                                        backgroundColor: diagrams.length >= MAX_CLOUD_PROJECTS ? 'rgba(239, 68, 68, 0.15)' : 'rgba(99, 102, 241, 0.15)',
+                                        color: diagrams.length >= MAX_CLOUD_PROJECTS ? '#ef4444' : '#6366f1',
+                                    }}
+                                >
+                                    {diagrams.length} / {MAX_CLOUD_PROJECTS} slots
+                                </span>
+                            </div>
                             <button className="text-sm hover:opacity-70" style={{ color: colors.text }} onClick={() => setShowOpen(false)}>Close</button>
                         </div>
 
@@ -1475,7 +1640,7 @@ function DesignerApp() {
                         <div className="px-4 py-2 border-b" style={{ borderColor: colors.border }}>
                             <input
                                 type="text"
-                                placeholder="Search projects..."
+                                placeholder="Search cloud projects..."
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 className="w-full px-3 py-2 border rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
@@ -1492,13 +1657,13 @@ function DesignerApp() {
                             {(() => {
                                 const filteredDiagrams = diagrams.filter(d =>
                                     d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                    d.id.toLowerCase().includes(searchQuery.toLowerCase())
+                                    getSlotLabel(d.id).toLowerCase().includes(searchQuery.toLowerCase())
                                 );
 
                                 if (filteredDiagrams.length === 0) {
                                     return (
                                         <div className="text-sm p-3" style={{ color: colors.text }}>
-                                            {diagrams.length === 0 ? 'No diagrams found.' : 'No matching projects.'}
+                                            {diagrams.length === 0 ? 'No cloud projects saved yet.' : 'No matching projects.'}
                                         </div>
                                     );
                                 }
@@ -1510,39 +1675,41 @@ function DesignerApp() {
                                                 <div className="w-full flex items-center gap-2 px-3 py-2 hover:bg-white/10 rounded">
                                                     <button
                                                         onClick={() => loadDiagram(d.id)}
-                                                        className="flex-1 text-left"
+                                                        className="flex-1 text-left min-w-0"
                                                         style={{ color: colors.text }}
                                                     >
-                                                        <span className="text-sm">{d.name}</span>
-                                                        <span className="text-xs opacity-50 ml-2">{d.id.slice(0, 8)}</span>
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="text-sm font-medium truncate">{d.name}</span>
+                                                            <span className="text-[11px] px-1.5 py-0.5 rounded bg-white/10 opacity-75 shrink-0">
+                                                                {getSlotLabel(d.id)}
+                                                            </span>
+                                                        </div>
+                                                        <div className="text-[11px] opacity-60 mt-0.5">
+                                                            {d.sheetCount} sheet{d.sheetCount === 1 ? '' : 's'} · {d.floorCount} floor{d.floorCount === 1 ? '' : 's'}
+                                                            {d.updatedAt ? ` · ${new Date(d.updatedAt).toLocaleString()}` : ''}
+                                                        </div>
                                                     </button>
                                                     <button
                                                         onClick={async () => {
-                                                            if (window.confirm(`Delete project "${d.name}"?`)) {
+                                                            if (!user) return;
+                                                            if (window.confirm(`Delete cloud project "${d.name}" (${getSlotLabel(d.id)})?`)) {
                                                                 try {
-                                                                    await api.deleteProject(d.id);
-                                                                    setToastMessage(`Project "${d.name}" deleted successfully!`);
-                                                                    setToastType('success');
-                                                                    // Refresh list
-                                                                    const list = await api.getDiagrams();
-                                                                    setDiagrams(list || []);
-                                                                } catch (error: any) {
-                                                                    // Handle 404 - project already deleted or doesn't exist
-                                                                    if (error.response?.status === 404) {
-                                                                        // Remove stale entry from local list
-                                                                        setDiagrams(prev => prev.filter(p => p.id !== d.id));
-                                                                        setToastMessage(`Project "${d.name}" was already deleted.`);
-                                                                        setToastType('info');
-                                                                    } else {
-                                                                        console.error('Delete failed:', error);
-                                                                        setToastMessage('Delete failed. Check console for details.');
-                                                                        setToastType('error');
+                                                                    await deleteCloudProject(user.id, d.id);
+                                                                    if (currentProjectId === d.id) {
+                                                                        setCurrentProjectId(null);
                                                                     }
+                                                                    setToastMessage(`Project "${d.name}" deleted from cloud.`);
+                                                                    setToastType('success');
+                                                                    await refreshCloudProjects(user.id);
+                                                                } catch (error) {
+                                                                    console.error('Delete failed:', error);
+                                                                    setToastMessage(error instanceof Error ? error.message : 'Delete failed. Check console for details.');
+                                                                    setToastType('error');
                                                                 }
                                                             }
                                                         }}
                                                         className="text-red-500 hover:text-red-700 p-1"
-                                                        title="Delete project"
+                                                        title="Delete cloud project"
                                                     >
                                                         ×
                                                     </button>

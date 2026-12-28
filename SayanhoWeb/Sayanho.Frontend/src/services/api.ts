@@ -5,7 +5,8 @@ import { useStore } from '../store/useStore';
 import { stripSheetsForApi, compressPayload, logPayloadStats, filterTextBoxesFromSheets } from '../utils/payloadUtils';
 
 import { CacheService } from './CacheService';
-import { API_URL, AUTH_TOKEN_KEY } from '../config/api';
+import { API_URL } from '../config/api';
+import { getCurrentIdToken } from '../config/firebase';
 import { serverWake } from './serverWakeService';
 
 // Debug console logging for API (development only).
@@ -56,10 +57,10 @@ const isOwnBackendRequest = (url?: string): boolean => {
 
 // Auth + wake-up tracking. Registered unconditionally: these are required for
 // the app to work, unlike the tracing interceptors below which are debug-only.
-axios.interceptors.request.use((config) => {
+axios.interceptors.request.use(async (config) => {
     if (!isOwnBackendRequest(config.url)) return config;
 
-    const token = sessionStorage.getItem(AUTH_TOKEN_KEY);
+    const token = await getCurrentIdToken();
     if (token) {
         config.headers = config.headers ?? {};
         (config.headers as any).Authorization = `Bearer ${token}`;
@@ -352,56 +353,6 @@ export const api = {
         return req;
     },
 
-    getDiagrams: async () => {
-        const response = await axios.get(`${API_URL}/diagram`);
-        return response.data;
-    },
-
-    getDiagram: async (id: string): Promise<CanvasSheet[]> => {
-        const response = await axios.get(`${API_URL}/diagram/${encodeURIComponent(id)}`);
-        // Handle multi-sheet project structure (check both cases)
-        if (response.data.CanvasSheets) {
-            return response.data.CanvasSheets;
-        }
-        if (response.data.canvasSheets) {
-            return response.data.canvasSheets;
-        }
-        // Handle legacy single sheet (wrap in array)
-        return [response.data];
-    },
-
-    saveDiagram: async (sheets: CanvasSheet[], projectName: string, explicitProjectId: string | null = null): Promise<any> => {
-        // Optimize payload: strip undoStack, redoStack, svgContent, use IDs for connectors
-        const optimizedSheets = stripSheetsForApi(sheets, true);
-
-        // Determine Project ID:
-        // 1. If explicit (overwrite existing), use it.
-        // 2. If null (new project), send null/empty (Backend will generate).
-        // Legacy fallback: previously used sheets[0].sheetId. We avoid this for "Save As".
-
-        const projectData = {
-            projectId: explicitProjectId || '',
-            name: projectName,
-            canvasSheets: optimizedSheets
-        };
-
-        // Log payload reduction for debugging
-        logPayloadStats({ canvasSheets: sheets }, projectData, 'saveDiagram');
-
-        // Compress the payload
-        const compressed = await compressPayload(projectData);
-        console.log(`[Payload] saveDiagram: compressed to ${(compressed.size / 1024).toFixed(1)}KB`);
-
-        const response = await axios.post(`${API_URL}/diagram`, compressed, {
-            headers: {
-                'Content-Type': 'application/octet-stream',
-                'Content-Encoding': 'gzip'
-            },
-            tracePayload: projectData // Pass uncompressed data for tracing
-        } as any);
-        return response.data;
-    },
-
     analyzeNetwork: async (sheet: CanvasSheet): Promise<CanvasSheet> => {
         const response = await axios.post(`${API_URL}/analysis`, sheet);
         return response.data;
@@ -460,10 +411,6 @@ export const api = {
     getIconUrl: (iconName: string): string => {
         // Icons are served from /api/icons/{iconName}
         return `${API_URL}/icons/${iconName}`;
-    },
-
-    deleteProject: async (projectId: string): Promise<void> => {
-        await axios.delete(`${API_URL}/diagram/${encodeURIComponent(projectId)}`);
     },
 
     generateEstimate: async (

@@ -1,0 +1,60 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isValidSlot(slotId) {
+      return slotId in ['slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'];
+    }
+
+    function isValidAssetSlot(assetId) {
+      return assetId in [
+        'floor_1', 'floor_2', 'floor_3', 'floor_4', 'floor_5',
+        'floor_6', 'floor_7', 'floor_8', 'floor_9', 'floor_10'
+      ];
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create, update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'email', 'displayName', 'photoURL', 'lastLoginAt', 'projectIndex'
+        ])
+        && (!('projectIndex' in request.resource.data)
+            || request.resource.data.projectIndex.keys().hasOnly([
+              'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5'
+            ]));
+      allow delete: if isOwner(userId);
+
+      // Hard cap: 5 saved cloud projects per user (slot_1 .. slot_5)
+      match /projects/{slotId} {
+        allow read, delete: if isOwner(userId) && isValidSlot(slotId);
+        allow create, update: if isOwner(userId)
+          && isValidSlot(slotId)
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 120
+          && request.resource.data.payloadEncoding == 'gzip-base64'
+          && request.resource.data.payloadGzipB64 is string
+          && request.resource.data.payloadGzipB64.size() > 0
+          && request.resource.data.payloadGzipB64.size() <= 950000;
+
+        // Hard cap: 10 floor-plan image sub-documents per project (floor_1 .. floor_10)
+        match /assets/{assetId} {
+          allow read, delete: if isOwner(userId)
+            && isValidSlot(slotId)
+            && isValidAssetSlot(assetId);
+          allow create, update: if isOwner(userId)
+            && isValidSlot(slotId)
+            && isValidAssetSlot(assetId)
+            && request.resource.data.mimeType in ['image/webp', 'image/jpeg', 'image/png']
+            && request.resource.data.base64Data is string
+            && request.resource.data.base64Data.size() > 0
+            && request.resource.data.base64Data.size() <= 950000;
+        }
+      }
+    }
+  }
+}

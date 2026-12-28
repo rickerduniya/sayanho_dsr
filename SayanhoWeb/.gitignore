@@ -50,6 +50,11 @@ logs/
 .env.test.local
 .env.production.local
 
+# Firebase Admin credentials (never commit private keys)
+*-firebase-adminsdk-*.json
+*service-account*.json
+serviceAccountKey.json
+
 # Temporary files
 *.tmp
 *.temp
